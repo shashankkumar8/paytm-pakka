@@ -4,6 +4,8 @@ import hashlib
 import json
 import random
 import re
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -219,8 +221,12 @@ class PakkaEngine:
 
         onnx_path = MODEL_DIR / "pakka_scorer.onnx"
         cal_path = MODEL_DIR / "crc_calibration.json"
-        if not onnx_path.exists() or not cal_path.exists():
-            raise RuntimeError("Missing ONNX artifacts. Run: python scripts/train_export_onnx.py")
+        explainer_path = MODEL_DIR / "pakka_explainer.txt"
+        if not onnx_path.exists() or not cal_path.exists() or not explainer_path.exists():
+            train_script = Path(__file__).resolve().parent.parent / "scripts" / "train_export_onnx.py"
+            if not train_script.exists():
+                raise RuntimeError("Missing ONNX artifacts and train_export_onnx.py script.")
+            subprocess.run([sys.executable, str(train_script)], check=True)
 
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 1

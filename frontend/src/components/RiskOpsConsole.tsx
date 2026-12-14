@@ -18,6 +18,7 @@ import {
   Upload,
 } from "lucide-react";
 import {
+  apiUrl,
   ConformalIpcwSimData,
   EgoGraphData,
   EvaluateResponse,
@@ -183,7 +184,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
     eventSourceRef.current?.close();
     setSseFrames([]);
     setStreaming(true);
-    const es = new EventSource(`/api/v1/ops/live-stream?attack_wave=${attackWave}&count=24`);
+    const es = new EventSource(apiUrl(`/api/v1/ops/live-stream?attack_wave=${attackWave}&count=24`));
     eventSourceRef.current = es;
     es.onmessage = (evt) => {
       try {

@@ -5,13 +5,15 @@ from datetime import date
 import hashlib
 import json
 import os
+from pathlib import Path
 import random
 import threading
 import time
 from typing import Any, Literal
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.engine import PakkaEngine, PaymentIntent
@@ -48,7 +50,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in ALLOWED_ORIGINS if o.strip()],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "X-Idempotency-Key"],
     expose_headers=["X-Idempotent-Replay"],
 )
@@ -839,3 +841,26 @@ def resolve_wallet_cosign_request(req: CosignResolveRequest) -> dict:
         return wallet_store.resolve_pending_cosign(req.request_id, req.decision)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# Production Single-Origin Frontend Static & SPA Serving (when frontend/dist exists)
+_STATIC_DIR_CANDIDATE = Path(
+    os.getenv(
+        "PAKKA_STATIC_DIR",
+        str(Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"),
+    )
+)
+if (_STATIC_DIR_CANDIDATE / "index.html").is_file():
+    _RESOLVED_STATIC_DIR = _STATIC_DIR_CANDIDATE.resolve()
+    _ASSETS_DIR = _RESOLVED_STATIC_DIR / "assets"
+    if _ASSETS_DIR.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="frontend_assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend_spa(full_path: str) -> Response:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found.")
+        candidate = (_RESOLVED_STATIC_DIR / full_path).resolve()
+        if full_path and candidate.is_file() and candidate.is_relative_to(_RESOLVED_STATIC_DIR):
+            return FileResponse(candidate)
+        return FileResponse(_RESOLVED_STATIC_DIR / "index.html")

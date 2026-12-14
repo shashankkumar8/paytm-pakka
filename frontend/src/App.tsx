@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Plus, Minus, Shield, ShieldCheck, User } from "lucide-react";
 import {
+  apiUrl,
   EvaluateResponse,
   PaymentIntentPayload,
   WalletState,
@@ -813,13 +814,21 @@ export default function App() {
               Family Guard
             </a>
 
-            {surface === "ops" && (
+            {surface === "ops" ? (
               <button
                 type="button"
                 onClick={() => setSurface("consumer")}
                 className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#002970] text-white"
               >
                 UPI Home
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSurface("ops")}
+                className="lg:hidden px-2.5 py-1.5 rounded-full text-xs font-bold border border-slate-200 bg-white text-[#002970]"
+              >
+                Risk Ops
               </button>
             )}
 
@@ -1025,7 +1034,7 @@ export default function App() {
 
                 <div className="rounded-2xl border border-slate-200 bg-[#F5F7FA] p-4 shadow-inner">
                   <img
-                    src="/api/v1/upi/sample-qr/paytm_login"
+                    src={apiUrl("/api/v1/upi/sample-qr/paytm_login")}
                     alt="Login with Paytm account QR"
                     className="h-44 w-44 rounded-lg bg-white p-2 border border-slate-200"
                   />
@@ -1311,7 +1320,7 @@ export default function App() {
                   ].map((item) => (
                     <a
                       key={item.href}
-                      href={item.href}
+                      href={apiUrl(item.href)}
                       download
                       className="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-[#F5F7FA] font-semibold text-[#002970] flex items-center justify-between"
                     >

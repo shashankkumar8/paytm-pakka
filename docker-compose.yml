@@ -1,0 +1,12 @@
+services:
+  paytm-pakka:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - PAKKA_ALLOWED_ORIGINS=http://127.0.0.1:8000,http://localhost:8000
+      - PAKKA_HOT_GATE_TIMEOUT_MS=50
+    restart: unless-stopped

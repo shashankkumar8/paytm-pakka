@@ -457,11 +457,20 @@ export const ConsumerSurface: React.FC<Props> = ({
     setCosignRequestId(null);
 
     const resolved = resolveRecipientTarget(cfg.payeeVpa ?? payeeVpa ?? recipientQuery);
+    const chosenAmt = Number(cfg.amountInr ?? amountInr);
+    if (!Number.isFinite(chosenAmt) || chosenAmt <= 0) {
+      setError("Please enter a valid transfer amount greater than Rs.0.");
+      return;
+    }
+    if (!resolved.payeeVpa) {
+      setError("Please enter a valid recipient mobile number or UPI ID.");
+      return;
+    }
     const target: PendingCheckout = {
       payeeName: cfg.payeeName ?? resolved.payeeName,
       bankingName: cfg.bankingName ?? resolved.bankingName,
       payeeVpa: cfg.payeeVpa ?? resolved.payeeVpa,
-      amountInr: cfg.amountInr ?? Number(amountInr),
+      amountInr: chosenAmt,
       bankCode: cfg.bankCode ?? bankCode,
       channel: cfg.channel ?? channel,
       direction: cfg.direction ?? direction,
@@ -1980,6 +1989,40 @@ export const ConsumerSurface: React.FC<Props> = ({
                 />
               </div>
 
+              {/* Balance / Panic Switch / Error Guards */}
+              {error && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-bold text-[#D92D20]">
+                  {error}
+                </div>
+              )}
+
+              {panicActive && pendingCheckout.direction === "DEBIT" && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-left text-xs space-y-2">
+                  <div className="font-extrabold text-[#D92D20]">
+                    Emergency Outbound Stop-Switch Active
+                  </div>
+                  <div className="text-slate-700">
+                    All outgoing UPI debits are paused on your account while incoming credits remain active.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const updated = await postSetPanicSwitch(false);
+                      onWalletUpdated(updated);
+                    }}
+                    className="rounded-lg bg-[#002970] px-3 py-1.5 text-[11px] font-bold text-white"
+                  >
+                    Turn Off Stop-Switch to Continue
+                  </button>
+                </div>
+              )}
+
+              {pendingCheckout.direction === "DEBIT" && pendingCheckout.amountInr > displayBalance && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900">
+                  Insufficient balance in {pendingCheckout.bankCode} ..4821 (Available: ₹{formatInr(displayBalance)})
+                </div>
+              )}
+
               {/* Bottom Bank Strip & Pay CTA */}
               <div className="space-y-3 border-t border-slate-100 pt-4 text-left">
                 <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
@@ -1997,7 +2040,12 @@ export const ConsumerSurface: React.FC<Props> = ({
                 </div>
                 <button
                   type="button"
-                  disabled={loading}
+                  disabled={
+                    loading ||
+                    pendingCheckout.amountInr <= 0 ||
+                    (pendingCheckout.direction === "DEBIT" &&
+                      (pendingCheckout.amountInr > displayBalance || panicActive))
+                  }
                   onClick={() => void startPrePinCheck(pendingCheckout)}
                   className={`w-full rounded-2xl bg-[#00BAF2] font-extrabold text-white shadow-sm hover:opacity-95 disabled:opacity-50 ${
                     seniorEase ? "py-4 text-lg" : "py-3.5 text-base"
@@ -2296,6 +2344,12 @@ export const ConsumerSurface: React.FC<Props> = ({
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {error && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-pakka-red">
+                {error}
+              </div>
+            )}
 
             {verdict.sms_silent && (
               <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-pakka-red">

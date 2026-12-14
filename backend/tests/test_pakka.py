@@ -982,3 +982,18 @@ def test_45_live_sse_upi_stream_and_post_suite_reset() -> None:
     w = client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"}).json()
     assert w["balance_inr"] == 62450.0
     assert client.get("/api/v1/health").json()["status"] == "ok"
+
+
+def test_46_production_spa_and_api_404_isolation() -> None:
+    missing_api = client.get("/api/v1/does-not-exist-route")
+    assert missing_api.status_code == 404
+
+    dist_index = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist" / "index.html"
+    if dist_index.is_file():
+        home = client.get("/")
+        assert home.status_code == 200
+        assert "text/html" in home.headers["content-type"]
+        family = client.get("/?mode=family")
+        assert family.status_code == 200
+        assert "text/html" in family.headers["content-type"]
+

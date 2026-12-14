@@ -7,7 +7,7 @@
 ![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-LightGBM%20Quantized-005CED?style=flat-square)
 ![React 18](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=002E6E)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
-![Pytest 45 Adversarial Passed](https://img.shields.io/badge/Pytest-45%20Adversarial%20Passed-16A34A?style=flat-square&logo=pytest&logoColor=white)
+![Pytest 46 Adversarial Passed](https://img.shields.io/badge/Pytest-46%20Adversarial%20Passed-16A34A?style=flat-square&logo=pytest&logoColor=white)
 ![Ed25519 + SHA-256 WAL](https://img.shields.io/badge/Integrity-Ed25519%20%2B%20SHA--256%20WAL-0F172A?style=flat-square)
 ![Paytm Light #00BAF2](https://img.shields.io/badge/Theme-Paytm%20Light%20%2300BAF2-00BAF2?style=flat-square&logoColor=white)
 
@@ -22,7 +22,7 @@ Paytm Pakka is a fail-open, three-stage pre-PIN UPI trust layer and 5-calendar-d
 | Surface / Endpoint | Local URL | Purpose | Verification Source |
 | :--- | :--- | :--- | :--- |
 | Consumer & Risk Ops UI | `http://localhost:5173` | Authentic Paytm-light React + Tailwind v3 UI (`/?mode=family` for Family Guard) | `npm run build` (`tsc && vite build`) |
-| FastAPI Prototype Server | `http://127.0.0.1:8000` | Pre-PIN Hot Gate (50ms fail-open), UPI 2.0 & ELA forensics, TreeSHAP, IPCW, Merkle WAL, ReportLab PDF | `pytest -v` (`45 passed`) |
+| FastAPI Prototype Server | `http://127.0.0.1:8000` | Unified server (serves compiled `frontend/dist` SPA in production + Pre-PIN Hot Gate, forensics, TreeSHAP, IPCW, Merkle WAL, PDF) | `pytest -v` (`46 passed`) |
 | Interactive OpenAPI Docs | `http://127.0.0.1:8000/docs` | Swagger UI for all 45 REST endpoints | FastAPI OpenAPI schema |
 | Health & Readiness Probe | `http://127.0.0.1:8000/api/v1/health` | Verifies ONNX load, live policy version, 50ms timeout config, and fail-open count | Frontend 10s health poller |
 
@@ -152,7 +152,7 @@ All model metrics below were produced by running `python scripts\train_export_on
 | Batch ONNX Inference Avg Latency | `0.0029 ms` / txn | `< 15 ms` p95 end-to-end Hot Gate | `train_export_onnx.py` + `test_09` |
 | 10-Bin Training-Quantile PSI Baseline | `0.0988` to `0.10185` per bin | Balanced `~0.10` across all 10 quantile bins | `train_export_onnx.py` + `test_15` |
 | ONNX Numerical Parity vs. LightGBM | Exact match (`rtol=1e-4, atol=1e-5`) | Zero conversion drift | `train_export_onnx.py` |
-| Adversarial Pytest Suite | `45 passed, 1 warning in 14.22s` | 45/45 green (RBI math, UPI & ELA forensics, TreeSHAP, LARC+IPCW, Page-Hinkley, ProtoCP, Merkle O(log N), BSA PDF, DPDP, Pakka Parivar) | `pytest -v` (`test_01` - `test_45`) |
+| Adversarial Pytest Suite | `46 passed, 1 warning in 22.36s` | 46/46 green (RBI math, UPI & ELA forensics, TreeSHAP, LARC+IPCW, Page-Hinkley, ProtoCP, Merkle O(log N), BSA PDF, DPDP, Pakka Parivar, SPA isolation) | `pytest -v` (`test_01` - `test_46`) |
 | Frontend TypeScript + Vite Build | Exit code `0` | Zero TypeScript, Vite, or Tailwind v3 errors | `npm run build` |
 
 ---
@@ -234,6 +234,13 @@ cd backend
 python scripts\stress_benchmark.py
 ```
 
+### Unified Production & Container Deployment (Single-Origin Port 8000)
+
+- **Local Production Build & Launch (`run_production.ps1`)**: Compiles `frontend/dist`, verifies all `46` pytest cases, and launches FastAPI serving both the production React SPA and all `/api/*` endpoints on `http://127.0.0.1:8000`.
+- **Docker / Docker Compose**: Multi-stage `Dockerfile` (`node:22-alpine` + `python:3.12-slim`) pre-compiles `frontend/dist` and ONNX/TreeSHAP artifacts; launch via `docker compose up --build`.
+- **Render Blueprint (`render.yaml`)**: Pre-configured Docker web service with `/api/v1/health` readiness check.
+- **Fresh-Clone Resilience**: `PakkaEngine.__init__` automatically invokes `scripts/train_export_onnx.py` if local `backend/models/` artifacts are absent, and `frontend/src/api.ts` supports optional split-origin `VITE_API_BASE_URL`.
+
 ---
 
 ## Complete 45-Endpoint API Reference
@@ -294,6 +301,6 @@ python scripts\stress_benchmark.py
 |---|---|
 | **Project** | Paytm Pakka (v2.0) - Pre-PIN UPI Trust Layer & 5-Day Recovery Copilot |
 | **Event & Track** | Paytm Build for India AI Hackathon (Gurugram Edition) - Theme 7: Cross-Cutting Plays |
-| **Verification Baseline** | 45/45 adversarial pytest cases passing; TypeScript + Vite production build verified |
+| **Verification Baseline** | 46/46 adversarial pytest cases passing; TypeScript + Vite production build verified |
 
 **Regulatory & Trademark Disclaimer:** This repository is an independent technical RFC prototype prepared for hackathon evaluation and is not an official product, endorsement, or production release of One97 Communications Limited (Paytm), NPCI, RBI, or HDFC ERGO. All statutory estimates follow RBI Directions of June 24, 2026 (effective January 1, 2027) as non-binding user documentation aids; references to RBI's November 23, 2026 draft safeguards note that rules are not yet final, and AI governance controls align voluntarily with RBI's December 2026 Model Risk Management and Responsible AI guidance. All third-party names and handles belong to their respective owners.

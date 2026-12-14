@@ -1,3 +1,11 @@
+export const API_BASE: string = (
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || ""
+).replace(/\/+$/, "");
+
+export function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
 export interface PaymentIntentPayload {
   idempotency_key: string;
   sender_id: string;
@@ -118,7 +126,7 @@ export interface EvaluateResponse {
 }
 
 export async function postEvaluate(payload: PaymentIntentPayload): Promise<EvaluateResponse> {
-  const res = await fetch("/api/v1/evaluate", {
+  const res = await fetch(apiUrl("/api/v1/evaluate"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -219,7 +227,7 @@ export interface WalletState {
 }
 
 export async function getWalletState(): Promise<WalletState> {
-  const res = await fetch("/api/v1/wallet/state");
+  const res = await fetch(apiUrl("/api/v1/wallet/state"));
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
@@ -241,7 +249,7 @@ export async function postExecuteWalletPayment(body: {
   remark?: string;
   pin: string;
 }): Promise<{ status: string; receipt: WalletTxn; wallet: WalletState }> {
-  const res = await fetch("/api/v1/wallet/execute-payment", {
+  const res = await fetch(apiUrl("/api/v1/wallet/execute-payment"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -260,7 +268,7 @@ export async function postSimulateSilentProbes(body: {
   sim_date: string;
   probe_amount_inr?: number;
 }): Promise<{ probes_executed: number; receipts: WalletTxn[]; wallet: WalletState }> {
-  const res = await fetch("/api/v1/wallet/simulate-silent-probes", {
+  const res = await fetch(apiUrl("/api/v1/wallet/simulate-silent-probes"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -273,7 +281,7 @@ export async function postSimulateSilentProbes(body: {
 }
 
 export async function postResetWallet(bank_code = "HDFC", sender_id = "consumer_demo_01"): Promise<WalletState> {
-  const res = await fetch("/api/v1/wallet/reset", {
+  const res = await fetch(apiUrl("/api/v1/wallet/reset"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ bank_code, sender_id }),
@@ -296,7 +304,7 @@ export async function postSafeExit(
     record_in_wallet?: boolean;
   }
 ) {
-  const res = await fetch("/api/v1/safe-exit", {
+  const res = await fetch(apiUrl("/api/v1/safe-exit"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ psp_handle, amount_inr, ...extra }),
@@ -314,7 +322,7 @@ export async function postRevokeMandate(
   message_hi: string;
   sakshya_receipt: Record<string, unknown>;
 }> {
-  const res = await fetch("/api/v1/mandate/revoke", {
+  const res = await fetch(apiUrl("/api/v1/mandate/revoke"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ psp_handle, payee_vpa, mandate_max_amount_inr }),
@@ -327,7 +335,7 @@ export async function postRevokeMandate(
 }
 
 export async function postClaimPack(body: Record<string, unknown>) {
-  const res = await fetch("/api/v1/claims/rbi-2027", {
+  const res = await fetch(apiUrl("/api/v1/claims/rbi-2027"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -340,7 +348,7 @@ export async function postClaimPack(body: Record<string, unknown>) {
 }
 
 export async function postRunBenchmark(total_requests = 500, concurrency = 25) {
-  const res = await fetch("/api/v1/ops/run-benchmark", {
+  const res = await fetch(apiUrl("/api/v1/ops/run-benchmark"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ total_requests, concurrency }),
@@ -349,37 +357,37 @@ export async function postRunBenchmark(total_requests = 500, concurrency = 25) {
 }
 
 export async function getDriftDemo() {
-  const res = await fetch("/api/v1/ops/mrm-drift-demo");
+  const res = await fetch(apiUrl("/api/v1/ops/mrm-drift-demo"));
   return res.json();
 }
 
 export async function getPublicKey(): Promise<{ algorithm: string; public_key_hex: string }> {
-  const res = await fetch("/api/v1/ops/public-key");
+  const res = await fetch(apiUrl("/api/v1/ops/public-key"));
   return res.json();
 }
 
 export async function toggleKillSwitch(enabled: boolean) {
-  const res = await fetch(`/api/v1/ops/kill-switch/${enabled}`, { method: "POST" });
+  const res = await fetch(apiUrl(`/api/v1/ops/kill-switch/${enabled}`), { method: "POST" });
   return res.json();
 }
 
 export async function simulateBreakerFault() {
-  const res = await fetch("/api/v1/ops/circuit-breaker/simulate-fault", { method: "POST" });
+  const res = await fetch(apiUrl("/api/v1/ops/circuit-breaker/simulate-fault"), { method: "POST" });
   return res.json();
 }
 
 export async function resetBreaker() {
-  const res = await fetch("/api/v1/ops/circuit-breaker/reset", { method: "POST" });
+  const res = await fetch(apiUrl("/api/v1/ops/circuit-breaker/reset"), { method: "POST" });
   return res.json();
 }
 
 export async function getPolicy() {
-  const res = await fetch("/api/v1/policy");
+  const res = await fetch(apiUrl("/api/v1/policy"));
   return res.json();
 }
 
 export async function updatePolicy(body: Record<string, unknown>) {
-  const res = await fetch("/api/v1/policy/update", {
+  const res = await fetch(apiUrl("/api/v1/policy/update"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -392,12 +400,12 @@ export async function updatePolicy(body: Record<string, unknown>) {
 }
 
 export async function getRedTeamMatrix() {
-  const res = await fetch("/api/v1/ops/red-team-matrix");
+  const res = await fetch(apiUrl("/api/v1/ops/red-team-matrix"));
   return res.json();
 }
 
 export async function getMrmSnapshot() {
-  const res = await fetch("/api/v1/ops/mrm-snapshot");
+  const res = await fetch(apiUrl("/api/v1/ops/mrm-snapshot"));
   return res.json();
 }
 
@@ -407,7 +415,7 @@ export async function getHealth(): Promise<{
   policy_version: string;
   fail_open_events_count?: number;
 }> {
-  const res = await fetch("/api/v1/health");
+  const res = await fetch(apiUrl("/api/v1/health"));
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
@@ -415,17 +423,17 @@ export async function getHealth(): Promise<{
 }
 
 export async function verifyAuditChain() {
-  const res = await fetch("/api/v1/audit/verify");
+  const res = await fetch(apiUrl("/api/v1/audit/verify"));
   return res.json();
 }
 
 export async function simulateAuditTamper() {
-  const res = await fetch("/api/v1/audit/demo-tamper", { method: "POST" });
+  const res = await fetch(apiUrl("/api/v1/audit/demo-tamper"), { method: "POST" });
   return res.json();
 }
 
 export async function resetAuditDemo() {
-  const res = await fetch("/api/v1/audit/reset-demo", { method: "POST" });
+  const res = await fetch(apiUrl("/api/v1/audit/reset-demo"), { method: "POST" });
   return res.json();
 }
 
@@ -452,7 +460,7 @@ export interface UpiForensicResult {
 }
 
 export async function postInspectUpiUri(uri: string, imported_from_gallery = false): Promise<UpiForensicResult> {
-  const res = await fetch("/api/v1/upi/inspect-uri", {
+  const res = await fetch(apiUrl("/api/v1/upi/inspect-uri"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ uri, imported_from_gallery }),
@@ -504,7 +512,7 @@ export interface EgoGraphData {
 }
 
 export async function getEgoGraph(payee_vpa: string): Promise<EgoGraphData> {
-  const res = await fetch(`/api/v1/ops/graph-ego/${encodeURIComponent(payee_vpa)}`);
+  const res = await fetch(apiUrl(`/api/v1/ops/graph-ego/${encodeURIComponent(payee_vpa)}`));
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
@@ -534,7 +542,7 @@ export interface ConformalIpcwSimData {
 }
 
 export async function getConformalIpcwSim(): Promise<ConformalIpcwSimData> {
-  const res = await fetch("/api/v1/ops/conformal-ipcw-sim");
+  const res = await fetch(apiUrl("/api/v1/ops/conformal-ipcw-sim"));
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
@@ -542,7 +550,7 @@ export async function getConformalIpcwSim(): Promise<ConformalIpcwSimData> {
 }
 
 export async function postVerifyMerchantScreenshot(formData: FormData) {
-  const res = await fetch("/api/v1/merchant/verify-screenshot", {
+  const res = await fetch(apiUrl("/api/v1/merchant/verify-screenshot"), {
     method: "POST",
     body: formData,
   });
@@ -554,7 +562,7 @@ export async function postVerifyMerchantScreenshot(formData: FormData) {
 }
 
 export async function postLegalDossier(payload: Record<string, unknown>) {
-  const res = await fetch("/api/v1/claims/legal-dossier", {
+  const res = await fetch(apiUrl("/api/v1/claims/legal-dossier"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -567,7 +575,7 @@ export async function postLegalDossier(payload: Record<string, unknown>) {
 }
 
 export async function postLegalDossierPdf(payload: Record<string, unknown>): Promise<Blob> {
-  const res = await fetch("/api/v1/claims/legal-dossier.pdf", {
+  const res = await fetch(apiUrl("/api/v1/claims/legal-dossier.pdf"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -580,22 +588,22 @@ export async function postLegalDossierPdf(payload: Record<string, unknown>): Pro
 }
 
 export async function getRaaiModelCard() {
-  const res = await fetch("/api/v1/ops/raai-model-card");
+  const res = await fetch(apiUrl("/api/v1/ops/raai-model-card"));
   return res.json();
 }
 
 export async function getWrapperArena() {
-  const res = await fetch("/api/v1/ops/wrapper-arena");
+  const res = await fetch(apiUrl("/api/v1/ops/wrapper-arena"));
   return res.json();
 }
 
 export async function getMerkleRoot() {
-  const res = await fetch("/api/v1/audit/merkle-root");
+  const res = await fetch(apiUrl("/api/v1/audit/merkle-root"));
   return res.json();
 }
 
 export async function getMerkleProof(eventId: number) {
-  const res = await fetch(`/api/v1/audit/merkle-proof/${eventId}`);
+  const res = await fetch(apiUrl(`/api/v1/audit/merkle-proof/${eventId}`));
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `HTTP ${res.status}`);
@@ -604,12 +612,12 @@ export async function getMerkleProof(eventId: number) {
 }
 
 export async function getDpdpConsents() {
-  const res = await fetch("/api/v1/dpdp/consents");
+  const res = await fetch(apiUrl("/api/v1/dpdp/consents"));
   return res.json();
 }
 
 export async function postUpdateDpdpConsents(updates: Record<string, boolean>) {
-  const res = await fetch("/api/v1/dpdp/consents/update", {
+  const res = await fetch(apiUrl("/api/v1/dpdp/consents/update"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(updates),
@@ -618,12 +626,12 @@ export async function postUpdateDpdpConsents(updates: Record<string, boolean>) {
 }
 
 export async function postEraseDpdpOptional() {
-  const res = await fetch("/api/v1/dpdp/erase-optional", { method: "POST" });
+  const res = await fetch(apiUrl("/api/v1/dpdp/erase-optional"), { method: "POST" });
   return res.json();
 }
 
 export async function postSetPanicSwitch(enabled: boolean): Promise<WalletState> {
-  const res = await fetch(`/api/v1/wallet/panic-switch/${enabled}`, { method: "POST" });
+  const res = await fetch(apiUrl(`/api/v1/wallet/panic-switch/${enabled}`), { method: "POST" });
   return res.json();
 }
 
@@ -633,7 +641,7 @@ export async function postSetTrustedContact(body: {
   relationship: string;
   cosign_threshold_inr?: number;
 }): Promise<WalletState> {
-  const res = await fetch("/api/v1/wallet/trusted-contact", {
+  const res = await fetch(apiUrl("/api/v1/wallet/trusted-contact"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -646,7 +654,7 @@ export async function postSetTrustedContact(body: {
 }
 
 export async function getPendingCosign() {
-  const res = await fetch("/api/v1/wallet/cosign/pending");
+  const res = await fetch(apiUrl("/api/v1/wallet/cosign/pending"));
   return res.json();
 }
 
@@ -655,7 +663,7 @@ export async function postCreateCosignRequest(body: {
   amount_inr: number;
   risk_reason: string;
 }) {
-  const res = await fetch("/api/v1/wallet/cosign/request", {
+  const res = await fetch(apiUrl("/api/v1/wallet/cosign/request"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -664,7 +672,7 @@ export async function postCreateCosignRequest(body: {
 }
 
 export async function postResolveCosign(request_id: string, decision: "APPROVE" | "REJECT") {
-  const res = await fetch("/api/v1/wallet/cosign/resolve", {
+  const res = await fetch(apiUrl("/api/v1/wallet/cosign/resolve"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ request_id, decision }),
