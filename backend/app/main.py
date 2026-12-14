@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from contextlib import asynccontextmanager
 from datetime import date
 import hashlib
 import json
@@ -37,6 +39,7 @@ from app.resilience import (
     verify_signed_evidence_pack,
 )
 from app.screenshot_forensics import analyze_receipt_image, generate_sample_receipt_png
+from app.settlement_vault import HoldToSettleVault
 from app.upi_forensics import get_sample_qr_preset_png, inspect_upi_uri
 from app.wallet_sim import DemoWalletStore
 
@@ -45,7 +48,40 @@ ALLOWED_ORIGINS = os.getenv(
     "http://localhost:5173,http://127.0.0.1:5173",
 ).split(",")
 
-app = FastAPI(title="Paytm Pakka RFC Prototype API", version="2.0.0")
+policy = HotReloadBankPolicy()
+breaker = System2CircuitBreaker(failure_threshold=3, recovery_timeout_sec=20.0)
+replay_cache = IdempotentReplayCache(max_items=10_000, ttl_sec=300.0)
+ledger = SakshyaLedger()
+engine = PakkaEngine(policy=policy, breaker=breaker)
+wallet_store = DemoWalletStore()
+dpdp_store = DPDPConsentStore()
+vault = HoldToSettleVault()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    stop_event = asyncio.Event()
+
+    async def _vault_watcher() -> None:
+        while not stop_event.is_set():
+            try:
+                vault.tick_active_holds(engine, wallet_store, policy, ledger)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
+
+    watcher_task = asyncio.create_task(_vault_watcher())
+    try:
+        yield
+    finally:
+        stop_event.set()
+        await watcher_task
+
+
+app = FastAPI(title="Paytm Pakka RFC Prototype API", version="2.0.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in ALLOWED_ORIGINS if o.strip()],
@@ -54,14 +90,6 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-Idempotency-Key"],
     expose_headers=["X-Idempotent-Replay"],
 )
-
-policy = HotReloadBankPolicy()
-breaker = System2CircuitBreaker(failure_threshold=3, recovery_timeout_sec=20.0)
-replay_cache = IdempotentReplayCache(max_items=10_000, ttl_sec=300.0)
-ledger = SakshyaLedger()
-engine = PakkaEngine(policy=policy, breaker=breaker)
-wallet_store = DemoWalletStore()
-dpdp_store = DPDPConsentStore()
 
 _fail_open_lock = threading.Lock()
 fail_open_events_count = 0
@@ -172,6 +200,14 @@ def evaluate_payment(
         return result
 
     verdict = result["pakka_verdict"]
+    if (
+        not intent.benchmark_mode
+        and verdict["action"] != "FAST_LANE"
+        and wallet_store.trusted_contact is not None
+        and intent.amount_inr >= float(wallet_store.trusted_contact.get("cosign_threshold_inr", 10_000.0))
+    ):
+        verdict["settlement_recommendation"] = "HOLD_WITH_FAMILY_COSIGN"
+
     if not intent.benchmark_mode:
         if verdict["action"] != "FAST_LANE":
             dpdp_store.record_optional_log()
@@ -293,7 +329,12 @@ class WalletResetRequest(BaseModel):
 
 @app.get("/api/v1/wallet/state")
 def get_wallet_state() -> dict:
-    return wallet_store.snapshot()
+    vault.tick_active_holds(engine, wallet_store, policy, ledger)
+    snap = wallet_store.snapshot()
+    holds = vault.list_holds()
+    snap["active_holds"] = holds["active_holds"]
+    snap["all_holds"] = holds["all_holds"]
+    return snap
 
 
 @app.post("/api/v1/wallet/execute-payment")
@@ -386,7 +427,11 @@ def simulate_silent_probes(req: SimulateProbesRequest, bg: BackgroundTasks) -> d
 @app.post("/api/v1/wallet/reset")
 def reset_wallet(req: WalletResetRequest = WalletResetRequest()) -> dict:
     engine.reset_transient_state(sender_id=req.sender_id)
-    return wallet_store.reset(bank_code=req.bank_code)
+    vault.reset()
+    snap = wallet_store.reset(bank_code=req.bank_code)
+    snap["active_holds"] = []
+    snap["all_holds"] = []
+    return snap
 
 
 class BankPolicyUpdate(BaseModel):
@@ -757,6 +802,130 @@ def get_wrapper_vs_pakka_arena() -> dict:
     return run_wrapper_vs_pakka_arena(engine)
 
 
+class ReserveHoldRequest(BaseModel):
+    bank_code: Literal["HDFC", "ICICI", "CANARA", "SBI", "AXIS", "YES"] = "HDFC"
+    direction: Literal["DEBIT", "CREDIT"] = "DEBIT"
+    channel: Literal["UPI", "CARD_IMPS"] = "UPI"
+    sim_date: date = date(2027, 1, 2)
+    payee_name: str = ""
+    payee_vpa: str = Field(min_length=3)
+    amount_inr: float = Field(gt=0)
+    is_new_payee: bool = True
+    hold_seconds: int = Field(default=25, ge=5, le=300)
+    reason_codes: list[str] = Field(default_factory=list)
+    risk_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    pin: str = "123456"
+
+
+@app.post("/api/v1/vault/reserve-payment")
+def reserve_hold_payment(req: ReserveHoldRequest) -> dict:
+    try:
+        lien = wallet_store.place_lien(
+            bank_code=req.bank_code,
+            amount_inr=req.amount_inr,
+            direction=req.direction,
+            pin=req.pin,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    lease = vault.create_hold(
+        payee_name=req.payee_name,
+        payee_vpa=req.payee_vpa,
+        amount_inr=req.amount_inr,
+        bank_code=req.bank_code,
+        sim_date=req.sim_date,
+        hold_seconds=req.hold_seconds,
+        reason_codes=req.reason_codes,
+        risk_score=req.risk_score,
+        provisional_utr=lien["utr"],
+        direction=req.direction,
+        channel=req.channel,
+        is_new_payee=req.is_new_payee,
+        ledger=ledger,
+    )
+    if (
+        wallet_store.trusted_contact is not None
+        and req.amount_inr >= float(wallet_store.trusted_contact.get("cosign_threshold_inr", 10_000.0))
+    ):
+        wallet_store.create_pending_cosign(
+            payee_name=lease["payee_name"],
+            amount_inr=req.amount_inr,
+            risk_reason=", ".join(req.reason_codes) or "HOLD_TO_SETTLE_LIEN",
+            lease_id=lease["lease_id"],
+        )
+
+    snap = wallet_store.snapshot()
+    holds = vault.list_holds()
+    snap["active_holds"] = holds["active_holds"]
+    snap["all_holds"] = holds["all_holds"]
+    return {"status": "RESERVED_HOLD", "lease": lease, "wallet": snap}
+
+
+@app.post("/api/v1/vault/recall/{lease_id}")
+def recall_hold_payment(lease_id: str, actor: str = Query(default="USER")) -> dict:
+    try:
+        res = vault.recall_hold(lease_id=lease_id, actor=actor, wallet_store=wallet_store, ledger=ledger)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    holds = vault.list_holds()
+    res["wallet"]["active_holds"] = holds["active_holds"]
+    res["wallet"]["all_holds"] = holds["all_holds"]
+    return res
+
+
+@app.post("/api/v1/vault/release-now/{lease_id}")
+def release_hold_payment_now(lease_id: str, actor: str = Query(default="USER_OR_FAMILY_APPROVAL")) -> dict:
+    try:
+        res = vault.release_to_final_settlement(
+            lease_id=lease_id,
+            wallet_store=wallet_store,
+            policy=policy,
+            engine=engine,
+            ledger=ledger,
+            actor=actor,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    holds = vault.list_holds()
+    res["wallet"]["active_holds"] = holds["active_holds"]
+    res["wallet"]["all_holds"] = holds["all_holds"]
+    return res
+
+
+@app.post("/api/v1/vault/simulate-mule-convergence/{lease_id}")
+def simulate_mule_convergence_during_hold(lease_id: str) -> dict:
+    lease = vault.get_lease(lease_id)
+    if not lease:
+        raise HTTPException(status_code=404, detail=f"Hold lease '{lease_id}' not found.")
+    ego = engine.inject_live_mule_convergence(lease["payee_vpa"])
+    aborted = vault.evaluate_autonomous_mule_abort(engine=engine, wallet_store=wallet_store, ledger=ledger)
+    updated_lease = vault.get_lease(lease_id)
+    snap = wallet_store.snapshot()
+    holds = vault.list_holds()
+    snap["active_holds"] = holds["active_holds"]
+    snap["all_holds"] = holds["all_holds"]
+    return {
+        "injected_ego_graph": ego,
+        "aborted_leases": aborted,
+        "lease": updated_lease,
+        "wallet": snap,
+    }
+
+
+@app.get("/api/v1/vault/holds")
+def get_vault_holds() -> dict:
+    tick = vault.tick_active_holds(engine=engine, wallet_store=wallet_store, policy=policy, ledger=ledger)
+    holds = vault.list_holds()
+    return {**holds, "tick_events": tick}
+
+
 @app.get("/api/v1/audit/merkle-root")
 def get_ledger_merkle_root() -> dict:
     return ledger.get_merkle_root()
@@ -838,7 +1007,23 @@ class CosignResolveRequest(BaseModel):
 @app.post("/api/v1/wallet/cosign/resolve")
 def resolve_wallet_cosign_request(req: CosignResolveRequest) -> dict:
     try:
-        return wallet_store.resolve_pending_cosign(req.request_id, req.decision)
+        resolved = wallet_store.resolve_pending_cosign(req.request_id, req.decision)
+        linked_lease_id = resolved.get("lease_id")
+        if linked_lease_id:
+            cur_lease = vault.get_lease(linked_lease_id)
+            if cur_lease and cur_lease.get("status") == "RESERVED_HOLD":
+                if req.decision == "REJECT":
+                    vault.recall_hold(linked_lease_id, actor="TRUSTED_FAMILY", wallet_store=wallet_store, ledger=ledger)
+                elif req.decision == "APPROVE":
+                    vault.release_to_final_settlement(
+                        linked_lease_id,
+                        wallet_store=wallet_store,
+                        policy=policy,
+                        engine=engine,
+                        ledger=ledger,
+                        actor="TRUSTED_FAMILY_APPROVE",
+                    )
+        return resolved
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

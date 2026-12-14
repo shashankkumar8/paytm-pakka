@@ -70,6 +70,7 @@ class DemoWalletStore:
         self.bank_code = "HDFC"
         self.psp_handle = "@pthdfc"
         self.balance_inr = 62450.0
+        self.reserved_lien_inr = 0.0
         self.passbook: list[dict[str, Any]] = []
         self.sms_inbox: list[dict[str, Any]] = []
         self.active_mandates: list[dict[str, Any]] = []
@@ -108,13 +109,14 @@ class DemoWalletStore:
         ]
         protected_events = [
             t for t in self.passbook
-            if t.get("status") == "PROTECTED_ZERO_LOSS"
+            if t.get("status") in ("PROTECTED_ZERO_LOSS", "RECALLED_ZERO_LOSS", "AUTONOMOUS_MULE_ABORT_SAVED")
         ]
         return {
             "account_label": meta["label"],
             "bank_code": self.bank_code,
             "psp_handle": self.psp_handle,
             "balance_inr": round(self.balance_inr, 2),
+            "reserved_lien_inr": round(self.reserved_lien_inr, 2),
             "saved_contacts": copy.deepcopy(self.saved_contacts),
             "passbook": copy.deepcopy(self.passbook),
             "sms_inbox": copy.deepcopy(self.sms_inbox),
@@ -266,6 +268,128 @@ class DemoWalletStore:
             self.passbook.insert(0, entry)
             return {"event": copy.deepcopy(entry), "wallet": self._snapshot_locked()}
 
+    def place_lien(
+        self,
+        bank_code: str,
+        amount_inr: float,
+        direction: str = "DEBIT",
+        pin: str = "123456",
+    ) -> dict[str, Any]:
+        if not isinstance(pin, str) or len(pin) != 6 or not pin.isdigit():
+            raise ValueError("Invalid 6-digit UPI PIN.")
+        if amount_inr <= 0:
+            raise ValueError("Amount must be greater than zero.")
+        norm_bank = bank_code.upper().strip()
+        norm_dir = direction.upper().strip()
+        with self._lock:
+            if norm_dir == "DEBIT" and self.panic_stop_switch_active:
+                raise ValueError("Panic Stop-Switch is active: outward UPI debits are paused while inward credits remain allowed.")
+            if amount_inr > self.balance_inr:
+                raise ValueError(f"Insufficient balance (Available: Rs.{self.balance_inr:.2f}).")
+            self.bank_code = norm_bank
+            self.psp_handle = BANK_ACCOUNT_META.get(norm_bank, {"psp_handle": "@pthdfc"})["psp_handle"]
+            self.balance_inr = round(self.balance_inr - amount_inr, 2)
+            self.reserved_lien_inr = round(self.reserved_lien_inr + amount_inr, 2)
+            utr = self._next_utr_locked()
+            return {"utr": utr, "wallet": self._snapshot_locked()}
+
+    def release_lien_refund(
+        self,
+        payee_name: str,
+        payee_vpa: str,
+        amount_inr: float,
+        sim_date: date,
+        status_tag: str = "RECALLED_ZERO_LOSS",
+        reason_codes: list[str] | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._utr_seq += 1
+            release_amt = min(float(amount_inr), float(self.reserved_lien_inr))
+            self.reserved_lien_inr = round(max(0.0, self.reserved_lien_inr - release_amt), 2)
+            self.balance_inr = round(self.balance_inr + float(amount_inr), 2)
+            display_name = payee_name.strip() or payee_vpa.split("@")[0]
+            self.passbook.insert(
+                0,
+                {
+                    "txn_id": f"LIEN_REFUND_{self._utr_seq:04d}",
+                    "utr": f"REV_{self._utr_seq:04d}",
+                    "payee_name": display_name,
+                    "payee_vpa": payee_vpa,
+                    "amount_inr": round(float(amount_inr), 2),
+                    "amount_saved_inr": round(float(amount_inr), 2),
+                    "txn_date": sim_date.isoformat(),
+                    "bank_code": self.bank_code,
+                    "direction": "DEBIT",
+                    "channel": "UPI",
+                    "status": status_tag,
+                    "action_taken": note or status_tag,
+                    "reason_codes": list(reason_codes or []),
+                    "sms_delivered": True,
+                    "sms_suppression_reason": "",
+                },
+            )
+            return self._snapshot_locked()
+
+    def finalize_lien_settlement(
+        self,
+        policy: HotReloadBankPolicy,
+        bank_code: str,
+        direction: str,
+        channel: str,
+        sim_date: date,
+        payee_name: str,
+        payee_vpa: str,
+        amount_inr: float,
+        is_new_payee: bool,
+        provisional_utr: str,
+    ) -> dict[str, Any]:
+        norm_bank = bank_code.upper().strip()
+        norm_dir = direction.upper().strip()
+        norm_chan = channel.upper().strip()
+        with self._lock:
+            release_amt = min(float(amount_inr), float(self.reserved_lien_inr))
+            self.reserved_lien_inr = round(max(0.0, self.reserved_lien_inr - release_amt), 2)
+            utr = provisional_utr or self._next_utr_locked()
+            txn_id = f"TXN_{utr[-8:]}"
+            sms_silent, sms_reason = policy.is_sms_silent(norm_bank, amount_inr, norm_dir, norm_chan, sim_date)
+            sms_delivered = not sms_silent
+            suppression_reason = sms_reason if sms_silent else ""
+            display_name = payee_name.strip() or payee_vpa.split("@")[0]
+            record: dict[str, Any] = {
+                "txn_id": txn_id,
+                "utr": utr,
+                "payee_name": display_name,
+                "payee_vpa": payee_vpa,
+                "amount_inr": round(float(amount_inr), 2),
+                "txn_date": sim_date.isoformat(),
+                "bank_code": norm_bank,
+                "direction": norm_dir,
+                "channel": norm_chan,
+                "status": "DEBITED" if norm_dir == "DEBIT" else "CREDITED",
+                "sms_delivered": sms_delivered,
+                "sms_suppression_reason": suppression_reason,
+                "is_new_payee": is_new_payee,
+                "remark": "Released from Hold-to-Settle Vault",
+            }
+            self.passbook.insert(0, record)
+            if sms_delivered:
+                self.sms_inbox.insert(
+                    0,
+                    {
+                        "sms_id": f"SMS_{utr[-6:]}",
+                        "sender": f"{norm_bank}-BANK",
+                        "date": sim_date.isoformat(),
+                        "utr": utr,
+                        "amount_inr": round(float(amount_inr), 2),
+                        "body": (
+                            f"{norm_bank} Bank: Rs.{amount_inr:.2f} debited via {norm_chan} "
+                            f"(UTR {utr}) to {display_name}. Avl Bal Rs.{self.balance_inr:,.2f}."
+                        ),
+                    },
+                )
+            return {"receipt": copy.deepcopy(record), "wallet": self._snapshot_locked()}
+
     def revoke_mandate_in_wallet(self, payee_vpa: str, max_recurring_inr: float = 0.0) -> dict[str, Any]:
         norm_vpa = payee_vpa.strip().lower()
         with self._lock:
@@ -317,7 +441,13 @@ class DemoWalletStore:
             }
             return self._snapshot_locked()
 
-    def create_pending_cosign(self, payee_name: str, amount_inr: float, risk_reason: str) -> dict[str, Any]:
+    def create_pending_cosign(
+        self,
+        payee_name: str,
+        amount_inr: float,
+        risk_reason: str,
+        lease_id: str | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             self._utr_seq += 1
             req = {
@@ -325,6 +455,7 @@ class DemoWalletStore:
                 "payee_name": payee_name.strip() or "Unverified Receiver",
                 "amount_inr": round(float(amount_inr), 2),
                 "risk_reason": risk_reason,
+                "lease_id": lease_id,
                 "status": "PENDING",
                 "guardian_name": (self.trusted_contact or {}).get("name", "Family Guardian"),
                 "owner_balance_visible": False,
@@ -400,6 +531,7 @@ class DemoWalletStore:
             self.bank_code = norm_bank
             self.psp_handle = BANK_ACCOUNT_META.get(norm_bank, {"psp_handle": "@pthdfc"})["psp_handle"]
             self.balance_inr = 62450.0
+            self.reserved_lien_inr = 0.0
             self.passbook = []
             self.sms_inbox = []
             self.active_mandates = []
