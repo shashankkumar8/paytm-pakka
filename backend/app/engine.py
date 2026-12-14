@@ -596,7 +596,7 @@ class PakkaEngine:
         larc_info = self.conformal_rc.larc_value_index(prob, req.amount_inr)
         local_explanation = (
             self.explainer.explain_transaction(features, self.calibration.get("feature_names", []))
-            if (not req.benchmark_mode and (action != "FAST_LANE" or prob >= 0.35))
+            if (not req.benchmark_mode and (action != "FAST_LANE" or req.amount_inr >= 5000))
             else None
         )
 

@@ -125,3 +125,80 @@ class SakshyaLedger:
                 conn.execute("ROLLBACK;")
                 raise
         return {"reset": True, "verification": self.verify_chain()}
+
+    @staticmethod
+    def _hash_pair(left: str, right: str) -> str:
+        return hashlib.sha256(f"NODE|{left}|{right}".encode("utf-8")).hexdigest()
+
+    @classmethod
+    def _build_merkle_levels(cls, leaves: list[str]) -> list[list[str]]:
+        if not leaves:
+            return [["GENESIS_EMPTY_MERKLE_ROOT"]]
+        levels: list[list[str]] = [list(leaves)]
+        curr = list(leaves)
+        while len(curr) > 1:
+            nxt: list[str] = []
+            for i in range(0, len(curr), 2):
+                left = curr[i]
+                right = curr[i + 1] if (i + 1) < len(curr) else curr[i]
+                nxt.append(cls._hash_pair(left, right))
+            levels.append(nxt)
+            curr = nxt
+        return levels
+
+    def get_merkle_root(self) -> dict:
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT id, curr_hash FROM sakshya_events ORDER BY id ASC").fetchall()
+        leaves = [row["curr_hash"] for row in rows]
+        levels = self._build_merkle_levels(leaves)
+        return {
+            "merkle_root": levels[-1][0],
+            "leaf_count": len(leaves),
+            "tree_depth": max(0, len(levels) - 1),
+        }
+
+    def get_merkle_proof(self, event_id: int) -> dict:
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT id, curr_hash FROM sakshya_events ORDER BY id ASC").fetchall()
+        idx_map = {int(row["id"]): idx for idx, row in enumerate(rows)}
+        if event_id not in idx_map:
+            return {"found": False, "event_id": event_id, "reason": "Event ID not found in ledger"}
+
+        leaves = [row["curr_hash"] for row in rows]
+        levels = self._build_merkle_levels(leaves)
+        pos = idx_map[event_id]
+        proof_path: list[dict[str, str]] = []
+
+        for lvl in levels[:-1]:
+            if pos % 2 == 0:
+                sib_idx = pos + 1 if (pos + 1) < len(lvl) else pos
+                proof_path.append({"position": "RIGHT", "hash": lvl[sib_idx]})
+            else:
+                sib_idx = pos - 1
+                proof_path.append({"position": "LEFT", "hash": lvl[sib_idx]})
+            pos //= 2
+
+        return {
+            "found": True,
+            "event_id": event_id,
+            "leaf_hash": leaves[idx_map[event_id]],
+            "merkle_root": levels[-1][0],
+            "leaf_count": len(leaves),
+            "proof_path": proof_path,
+        }
+
+    @staticmethod
+    def verify_merkle_proof(leaf_hash: str, proof_path: list[dict[str, str]], expected_root: str) -> dict:
+        cur = leaf_hash
+        for step in proof_path:
+            pos = str(step.get("position", "")).upper()
+            sib = str(step.get("hash", ""))
+            if pos == "LEFT":
+                cur = hashlib.sha256(f"NODE|{sib}|{cur}".encode("utf-8")).hexdigest()
+            else:
+                cur = hashlib.sha256(f"NODE|{cur}|{sib}".encode("utf-8")).hexdigest()
+        return {
+            "valid": cur == expected_root,
+            "computed_root": cur,
+            "expected_root": expected_root,
+        }
