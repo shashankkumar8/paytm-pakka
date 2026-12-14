@@ -90,6 +90,7 @@ export interface PakkaVerdict {
   };
   local_explanation?: {
     base_log_odds: number;
+    all_contribs_sum?: number;
     raw_margin: number;
     additivity_error: number;
     top_drivers: Array<{
@@ -98,6 +99,7 @@ export interface PakkaVerdict {
       shap_log_odds: number;
       direction: "INCREASES_RISK" | "REDUCES_RISK";
     }>;
+    plain_hindi_reasons?: string[];
     counterfactual_note: string;
   } | null;
 }
@@ -189,6 +191,23 @@ export interface WalletState {
     last_reason: string;
   };
   scam_value_prevented_inr: number;
+  panic_stop_switch_active?: boolean;
+  trusted_contact?: {
+    name: string;
+    mobile: string;
+    relationship: string;
+    cosign_threshold_inr: number;
+  } | null;
+  pending_cosign?: {
+    request_id: string;
+    payee_name: string;
+    amount_inr: number;
+    risk_reason: string;
+    status: "PENDING" | "APPROVED" | "REJECTED";
+    guardian_name: string;
+    owner_balance_visible: boolean;
+    guardian_liability: string;
+  } | null;
 }
 
 export async function getWalletState(): Promise<WalletState> {
@@ -510,6 +529,141 @@ export async function getConformalIpcwSim(): Promise<ConformalIpcwSimData> {
   const res = await fetch("/api/v1/ops/conformal-ipcw-sim");
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postVerifyMerchantScreenshot(formData: FormData) {
+  const res = await fetch("/api/v1/merchant/verify-screenshot", {
+    method: "POST",
+    body: formData,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postLegalDossier(payload: Record<string, unknown>) {
+  const res = await fetch("/api/v1/claims/legal-dossier", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postLegalDossierPdf(payload: Record<string, unknown>): Promise<Blob> {
+  const res = await fetch("/api/v1/claims/legal-dossier.pdf", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.blob();
+}
+
+export async function getRaaiModelCard() {
+  const res = await fetch("/api/v1/ops/raai-model-card");
+  return res.json();
+}
+
+export async function getWrapperArena() {
+  const res = await fetch("/api/v1/ops/wrapper-arena");
+  return res.json();
+}
+
+export async function getMerkleRoot() {
+  const res = await fetch("/api/v1/audit/merkle-root");
+  return res.json();
+}
+
+export async function getMerkleProof(eventId: number) {
+  const res = await fetch(`/api/v1/audit/merkle-proof/${eventId}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function getDpdpConsents() {
+  const res = await fetch("/api/v1/dpdp/consents");
+  return res.json();
+}
+
+export async function postUpdateDpdpConsents(updates: Record<string, boolean>) {
+  const res = await fetch("/api/v1/dpdp/consents/update", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(updates),
+  });
+  return res.json();
+}
+
+export async function postEraseDpdpOptional() {
+  const res = await fetch("/api/v1/dpdp/erase-optional", { method: "POST" });
+  return res.json();
+}
+
+export async function postSetPanicSwitch(enabled: boolean): Promise<WalletState> {
+  const res = await fetch(`/api/v1/wallet/panic-switch/${enabled}`, { method: "POST" });
+  return res.json();
+}
+
+export async function postSetTrustedContact(body: {
+  name: string;
+  mobile: string;
+  relationship: string;
+  cosign_threshold_inr?: number;
+}): Promise<WalletState> {
+  const res = await fetch("/api/v1/wallet/trusted-contact", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function getPendingCosign() {
+  const res = await fetch("/api/v1/wallet/cosign/pending");
+  return res.json();
+}
+
+export async function postCreateCosignRequest(body: {
+  payee_name: string;
+  amount_inr: number;
+  risk_reason: string;
+}) {
+  const res = await fetch("/api/v1/wallet/cosign/request", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}
+
+export async function postResolveCosign(request_id: string, decision: "APPROVE" | "REJECT") {
+  const res = await fetch("/api/v1/wallet/cosign/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ request_id, decision }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
   }
   return res.json();
 }

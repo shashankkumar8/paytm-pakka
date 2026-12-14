@@ -131,3 +131,44 @@ export async function verifyEvidencePackOffline(
     };
   }
 }
+
+export interface MerkleVerifyResult {
+  valid: boolean;
+  computedRoot: string;
+  expectedRoot: string;
+  engine: string;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * O(log N) offline binary SHA-256 Merkle inclusion proof verifier using native Web Crypto API.
+ */
+export async function verifyMerkleProofOffline(
+  leafHash: string,
+  proofPath: Array<{ position: string; hash: string }>,
+  expectedRoot: string
+): Promise<MerkleVerifyResult> {
+  let cur = leafHash.trim();
+  for (const step of proofPath) {
+    const pos = String(step.position || "").toUpperCase();
+    const sib = String(step.hash || "").trim();
+    if (pos === "LEFT") {
+      cur = await sha256Hex(`NODE|${sib}|${cur}`);
+    } else {
+      cur = await sha256Hex(`NODE|${cur}|${sib}`);
+    }
+  }
+  return {
+    valid: cur === expectedRoot.trim(),
+    computedRoot: cur,
+    expectedRoot: expectedRoot.trim(),
+    engine: "Web Crypto API (SHA-256)",
+  };
+}

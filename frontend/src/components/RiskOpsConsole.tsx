@@ -1,5 +1,22 @@
-import React, { useEffect, useState } from "react";
-import { Activity, AlertOctagon, CheckCircle2, Cpu, Database, Lock, Network, RefreshCw, ShieldAlert, ShieldCheck, Sliders, Upload } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  AlertOctagon,
+  CheckCircle2,
+  Cpu,
+  Database,
+  Download,
+  Lock,
+  Network,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  Square,
+  Swords,
+  Upload,
+} from "lucide-react";
 import {
   ConformalIpcwSimData,
   EgoGraphData,
@@ -9,9 +26,13 @@ import {
   getDriftDemo,
   getEgoGraph,
   getHealth,
+  getMerkleProof,
+  getMerkleRoot,
   getMrmSnapshot,
   getPolicy,
+  getRaaiModelCard,
   getRedTeamMatrix,
+  getWrapperArena,
   postClaimPack,
   postInspectUpiUri,
   postRunBenchmark,
@@ -23,7 +44,12 @@ import {
   updatePolicy,
   verifyAuditChain,
 } from "../api";
-import { OfflineVerifyResult, verifyEvidencePackOffline } from "../lib/ed25519Verify";
+import {
+  MerkleVerifyResult,
+  OfflineVerifyResult,
+  verifyEvidencePackOffline,
+  verifyMerkleProofOffline,
+} from "../lib/ed25519Verify";
 
 interface Props {
   lastResponse: EvaluateResponse | null;
@@ -32,7 +58,28 @@ interface Props {
   failOpenEventsCount?: number;
 }
 
-type OpsSection = "egress" | "mrm_bench" | "graph_uri" | "redteam" | "policy" | "crypto_audit";
+type OpsSection =
+  | "stream"
+  | "egress"
+  | "graph_uri"
+  | "mrm_bench"
+  | "redteam"
+  | "crypto_audit"
+  | "policy";
+
+interface SseFrame {
+  seq: number;
+  payee_hash: string;
+  amount_inr: number;
+  action: string;
+  risk_tier: string;
+  probability: number;
+  larc_monetary_index: number;
+  latency_ms: number;
+  page_hinkley_stat: number;
+  page_hinkley_alert: boolean;
+  alpha_t: number;
+}
 
 export const RiskOpsConsole: React.FC<Props> = ({
   lastResponse,
@@ -40,13 +87,26 @@ export const RiskOpsConsole: React.FC<Props> = ({
   publicKeyHex,
   failOpenEventsCount = 0,
 }) => {
-  const [section, setSection] = useState<OpsSection>("egress");
+  const [section, setSection] = useState<OpsSection>("stream");
   const [killSwitch, setKillSwitch] = useState(false);
   const [breakerState, setBreakerState] = useState("CLOSED");
   const [liveFailOpenCount, setLiveFailOpenCount] = useState(failOpenEventsCount);
+
+  // Live SSE TPAP stream state
+  const [attackWave, setAttackWave] = useState(true);
+  const [streaming, setStreaming] = useState(false);
+  const [sseFrames, setSseFrames] = useState<SseFrame[]>([]);
+  const eventSourceRef = useRef<EventSource | null>(null);
+
+  // MRM / Benchmark / IPCW / Model Card
   const [mrmData, setMrmData] = useState<Record<string, unknown> | null>(null);
   const [driftDemo, setDriftDemo] = useState<Record<string, unknown> | null>(null);
   const [ipcwSim, setIpcwSim] = useState<ConformalIpcwSimData | null>(null);
+  const [benchRes, setBenchRes] = useState<Record<string, unknown> | null>(null);
+  const [benchLoading, setBenchLoading] = useState(false);
+  const [modelCardRes, setModelCardRes] = useState<Record<string, unknown> | null>(null);
+
+  // ProtoCP Graph & URI Forensics
   const [egoVpa, setEgoVpa] = useState("safe.rbi.verify@ybl");
   const [egoGraph, setEgoGraph] = useState<EgoGraphData | null>(null);
   const [selectedGraphItem, setSelectedGraphItem] = useState<string | null>(null);
@@ -55,43 +115,61 @@ export const RiskOpsConsole: React.FC<Props> = ({
   );
   const [forensicGalleryFlag, setForensicGalleryFlag] = useState(true);
   const [forensicResult, setForensicResult] = useState<UpiForensicResult | null>(null);
-  const [benchRes, setBenchRes] = useState<Record<string, unknown> | null>(null);
-  const [benchLoading, setBenchLoading] = useState(false);
+
+  // Red-Team & Wrapper Arena
   const [redTeam, setRedTeam] = useState<{ note: string; scenarios: Array<Record<string, unknown>> } | null>(null);
+  const [arenaData, setArenaData] = useState<Record<string, unknown> | null>(null);
+
+  // Policy Hot Reload
   const [policyData, setPolicyData] = useState<Record<string, unknown> | null>(null);
   const [policyMsg, setPolicyMsg] = useState("");
   const [bankCode, setBankCode] = useState("SBI");
   const [effDate, setEffDate] = useState("2027-01-01");
   const [debitLimit, setDebitLimit] = useState(500);
   const [creditLimit, setCreditLimit] = useState(500);
-  const [proposer, setProposer] = useState("risk_ops_shashank_t");
-  const [approver, setApprover] = useState("risk_lead_shashank_k");
+  const [proposer, setProposer] = useState("risk_ops_maker");
+  const [approver, setApprover] = useState("risk_lead_checker");
+
+  // Ed25519 + Merkle Audit
   const [auditRes, setAuditRes] = useState<Record<string, unknown> | null>(null);
   const [packText, setPackText] = useState("");
   const [verifyRes, setVerifyRes] = useState<OfflineVerifyResult | null>(null);
+  const [merkleRootInfo, setMerkleRootInfo] = useState<Record<string, unknown> | null>(null);
+  const [merkleProofData, setMerkleProofData] = useState<{
+    found?: boolean;
+    event_id?: number;
+    leaf_hash?: string;
+    merkle_root?: string;
+    proof_path?: Array<{ position: string; hash: string }>;
+  } | null>(null);
+  const [merkleVerifyRes, setMerkleVerifyRes] = useState<MerkleVerifyResult | null>(null);
 
   async function refreshAll() {
-    const [mrm, pol, aud, hlth] = await Promise.all([
+    const [mrm, pol, aud, hlth, mroot] = await Promise.all([
       getMrmSnapshot(),
       getPolicy(),
       verifyAuditChain(),
       getHealth().catch(() => null),
+      getMerkleRoot().catch(() => null),
     ]);
     setMrmData(mrm);
     setPolicyData(pol);
     setAuditRes(aud);
+    if (mroot) setMerkleRootInfo(mroot);
     if (hlth && typeof hlth.fail_open_events_count === "number") {
       setLiveFailOpenCount(hlth.fail_open_events_count);
     }
   }
 
   useEffect(() => {
-    setLiveFailOpenCount(failOpenEventsCount);
-  }, [failOpenEventsCount]);
-
-  useEffect(() => {
     refreshAll().catch(() => {});
   }, [lastResponse]);
+
+  useEffect(() => {
+    return () => {
+      eventSourceRef.current?.close();
+    };
+  }, []);
 
   useEffect(() => {
     if (latestSignedPack) {
@@ -100,6 +178,31 @@ export const RiskOpsConsole: React.FC<Props> = ({
       void verifyEvidencePackOffline(pretty, publicKeyHex || undefined).then(setVerifyRes);
     }
   }, [latestSignedPack, publicKeyHex]);
+
+  function startSseStream() {
+    eventSourceRef.current?.close();
+    setSseFrames([]);
+    setStreaming(true);
+    const es = new EventSource(`/api/v1/ops/live-stream?attack_wave=${attackWave}&count=24`);
+    eventSourceRef.current = es;
+    es.onmessage = (evt) => {
+      try {
+        const frame = JSON.parse(evt.data) as SseFrame;
+        setSseFrames((prev) => [...prev, frame]);
+      } catch {
+        // ignore malformed frame
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      setStreaming(false);
+    };
+  }
+
+  function stopSseStream() {
+    eventSourceRef.current?.close();
+    setStreaming(false);
+  }
 
   async function handleRunBenchmark() {
     setBenchLoading(true);
@@ -110,6 +213,18 @@ export const RiskOpsConsole: React.FC<Props> = ({
     } finally {
       setBenchLoading(false);
     }
+  }
+
+  async function handleDownloadModelCard() {
+    const card = await getRaaiModelCard();
+    setModelCardRes(card);
+    const blob = new Blob([JSON.stringify(card, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "paytm_pakka_raai_model_card_signed.json";
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function handleGenerateDemoPack() {
@@ -127,7 +242,24 @@ export const RiskOpsConsole: React.FC<Props> = ({
     const pretty = JSON.stringify(pack, null, 2);
     setPackText(pretty);
     setVerifyRes(await verifyEvidencePackOffline(pretty, publicKeyHex || undefined));
-    setAuditRes(await verifyAuditChain());
+    await refreshAll();
+  }
+
+  async function handleVerifyLatestMerkle(tamperLeaf = false) {
+    const rootInfo = await getMerkleRoot();
+    setMerkleRootInfo(rootInfo);
+    if (!rootInfo.latest_event_id) {
+      setMerkleProofData({ found: false });
+      setMerkleVerifyRes(null);
+      return;
+    }
+    const proof = await getMerkleProof(Number(rootInfo.latest_event_id));
+    setMerkleProofData(proof);
+    if (proof.found && proof.leaf_hash && proof.proof_path && proof.merkle_root) {
+      const leafToCheck = tamperLeaf ? "0".repeat(64) : proof.leaf_hash;
+      const verified = await verifyMerkleProofOffline(leafToCheck, proof.proof_path, proof.merkle_root);
+      setMerkleVerifyRes(verified);
+    }
   }
 
   async function handlePolicySave() {
@@ -153,18 +285,22 @@ export const RiskOpsConsole: React.FC<Props> = ({
   const verdict = lastResponse?.pakka_verdict;
   const cal = mrmData?.calibration_summary as Record<string, number> | undefined;
   const liveWin = mrmData?.live_window as Record<string, unknown> | undefined;
+  const latestSse = sseFrames[sseFrames.length - 1];
 
   return (
-    <div className="mx-auto max-w-6xl rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+    <div className="mx-auto max-w-6xl rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-sm">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
         <div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-pakka-cyan">
+            Paytm Protect Engineering Console
+          </div>
           <h2 className="text-lg font-extrabold text-pakka-navy">
-            Risk Ops &amp; Compliance Engineering Console
+            Risk Operations, Conformal Control &amp; Cryptographic Governance
           </h2>
-          <p className="text-xs text-pakka-muted">
+          <p className="mt-0.5 text-xs text-pakka-muted">
             Ed25519 Public Key:{" "}
             <span className="font-mono font-semibold text-pakka-ink">
-              {publicKeyHex ? `${publicKeyHex.slice(0, 28)}...` : "loading..."}
+              {publicKeyHex ? `${publicKeyHex.slice(0, 24)}...` : "loading..."}
             </span>{" "}
             | <span className="font-mono">Hot-Gate Hard Deadline: <strong className="text-pakka-ink">50ms</strong></span>{" "}
             | <span className="font-mono">fail_open_events_count: <strong className="text-pakka-ink">{liveFailOpenCount}</strong></span>
@@ -206,12 +342,13 @@ export const RiskOpsConsole: React.FC<Props> = ({
       {/* Console Sub-Tabs */}
       <div className="mb-5 flex flex-wrap gap-2">
         {[
+          { id: "stream", label: "Live TPAP Stream (SSE)", icon: Activity },
           { id: "egress", label: "ONNX, TreeSHAP & Zero-PII", icon: Lock },
-          { id: "mrm_bench", label: "PSI, Page-Hinkley & IPCW", icon: Cpu },
           { id: "graph_uri", label: "ProtoCP Mule Graph & URI Forensics", icon: Network },
-          { id: "redteam", label: "6-Vector Red-Team Matrix", icon: Activity },
+          { id: "mrm_bench", label: "Quantile PSI, IPCW & Benchmark", icon: Cpu },
+          { id: "redteam", label: "Red-Team & Wrapper Arena", icon: Swords },
+          { id: "crypto_audit", label: "Ed25519 & Merkle Audit", icon: Database },
           { id: "policy", label: "Atomic Bank Policy", icon: Sliders },
-          { id: "crypto_audit", label: "Ed25519 Web Crypto & Hash Chain", icon: Database },
         ].map((item) => {
           const Icon = item.icon;
           return (
@@ -219,8 +356,13 @@ export const RiskOpsConsole: React.FC<Props> = ({
               key={item.id}
               onClick={async () => {
                 setSection(item.id as OpsSection);
-                if (item.id === "redteam" && !redTeam) {
-                  setRedTeam(await getRedTeamMatrix());
+                if (item.id === "redteam") {
+                  const [rt, ar] = await Promise.all([
+                    redTeam ? Promise.resolve(redTeam) : getRedTeamMatrix(),
+                    arenaData ? Promise.resolve(arenaData) : getWrapperArena(),
+                  ]);
+                  setRedTeam(rt);
+                  setArenaData(ar);
                 }
                 if (item.id === "graph_uri" && !egoGraph) {
                   setEgoGraph(await getEgoGraph(egoVpa));
@@ -238,7 +380,136 @@ export const RiskOpsConsole: React.FC<Props> = ({
         })}
       </div>
 
-      {/* 1. ONNX Scores & Zero-PII Egress Wire-Tap */}
+      {/* 1. LIVE TPAP SSE STREAM */}
+      {section === "stream" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div>
+              <div className="text-sm font-extrabold text-pakka-navy">
+                Real-Time TPAP Pre-PIN Event Stream (Server-Sent Events)
+              </div>
+              <div className="text-xs text-pakka-muted">
+                Streams 24 real ONNX evaluations (benchmark_mode=True, zero ledger pollution) with live Page-Hinkley sequential change-point detection and adaptive alpha_t.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-pakka-ink">
+                <input type="checkbox" checked={attackWave} onChange={(e) => setAttackWave(e.target.checked)} />
+                Inject Zero-Day Attack Wave
+              </label>
+              {!streaming ? (
+                <button
+                  onClick={startSseStream}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-pakka-navy px-3.5 py-2 text-xs font-bold text-white"
+                >
+                  <Play className="h-3.5 w-3.5" /> Start Live Stream
+                </button>
+              ) : (
+                <button
+                  onClick={stopSseStream}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-pakka-red px-3.5 py-2 text-xs font-bold text-white"
+                >
+                  <Square className="h-3.5 w-3.5" /> Stop Stream
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="rounded-lg border border-slate-200 p-3.5 font-mono text-xs">
+              <div className="text-[11px] text-pakka-muted">Events Streamed</div>
+              <div className="mt-1 text-lg font-extrabold text-pakka-navy">{sseFrames.length} / 24</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3.5 font-mono text-xs">
+              <div className="text-[11px] text-pakka-muted">Page-Hinkley Stat / Alert</div>
+              <div className="mt-1 flex items-center gap-2 text-lg font-extrabold">
+                <span className={latestSse?.page_hinkley_alert ? "text-pakka-red" : "text-pakka-navy"}>
+                  {latestSse ? latestSse.page_hinkley_stat : 0}
+                </span>
+                <span
+                  className={`rounded px-2 py-0.5 text-[10px] ${
+                    latestSse?.page_hinkley_alert
+                      ? "bg-red-100 text-pakka-red"
+                      : "bg-emerald-100 text-emerald-800"
+                  }`}
+                >
+                  {latestSse?.page_hinkley_alert ? "WAVE_ALERT" : "STABLE"}
+                </span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3.5 font-mono text-xs">
+              <div className="text-[11px] text-pakka-muted">Adaptive Conformal alpha_t</div>
+              <div className="mt-1 text-lg font-extrabold text-pakka-calmBlue">
+                {latestSse ? latestSse.alpha_t : 0.015}
+              </div>
+            </div>
+          </div>
+
+          {/* Live SVG Sparkline of Page-Hinkley Stat */}
+          {sseFrames.length > 1 && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-pakka-muted">
+                Live Page-Hinkley Drift Trajectory (Threshold = 2.5)
+              </div>
+              <svg viewBox="0 0 600 90" className="h-24 w-full">
+                <line x1="0" y1="35" x2="600" y2="35" stroke="#D92D20" strokeDasharray="4 4" strokeWidth="1" />
+                <polyline
+                  fill="none"
+                  stroke="#002970"
+                  strokeWidth="2.5"
+                  points={sseFrames
+                    .map((f, idx) => {
+                      const x = (idx / Math.max(1, sseFrames.length - 1)) * 580 + 10;
+                      const y = Math.max(6, 84 - Math.min(4.5, f.page_hinkley_stat) * 18);
+                      return `${x.toFixed(1)},${y.toFixed(1)}`;
+                    })
+                    .join(" ")}
+                />
+              </svg>
+            </div>
+          )}
+
+          <div className="max-h-64 overflow-auto rounded-lg border border-slate-200">
+            <table className="w-full border-collapse text-left font-mono text-[11px]">
+              <thead className="sticky top-0 bg-slate-50 text-pakka-muted">
+                <tr>
+                  <th className="border-b px-2.5 py-2">#</th>
+                  <th className="border-b px-2.5 py-2">Payee Hash</th>
+                  <th className="border-b px-2.5 py-2">Amount</th>
+                  <th className="border-b px-2.5 py-2">Action</th>
+                  <th className="border-b px-2.5 py-2">Score s(x)</th>
+                  <th className="border-b px-2.5 py-2">LARC g(x,a)</th>
+                  <th className="border-b px-2.5 py-2">Latency</th>
+                  <th className="border-b px-2.5 py-2">PH Stat</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sseFrames.map((f) => (
+                  <tr key={f.seq} className={f.action === "COGNITIVE_PAUSE_15S" ? "bg-red-50/50" : ""}>
+                    <td className="px-2.5 py-1.5">{f.seq}</td>
+                    <td className="px-2.5 py-1.5">{f.payee_hash}</td>
+                    <td className="px-2.5 py-1.5">Rs.{f.amount_inr}</td>
+                    <td className="px-2.5 py-1.5 font-bold">{f.action}</td>
+                    <td className="px-2.5 py-1.5">{f.probability}</td>
+                    <td className="px-2.5 py-1.5">Rs.{f.larc_monetary_index}</td>
+                    <td className="px-2.5 py-1.5">{f.latency_ms}ms</td>
+                    <td className="px-2.5 py-1.5">{f.page_hinkley_stat}</td>
+                  </tr>
+                ))}
+                {sseFrames.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="px-3 py-6 text-center text-pakka-muted">
+                      Click Start Live Stream to inspect real-time ONNX pre-PIN throughput and Page-Hinkley drift.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 2. ONNX, TREESHAP & ZERO-PII WIRE-TAP */}
       {section === "egress" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -252,14 +523,14 @@ export const RiskOpsConsole: React.FC<Props> = ({
           <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs text-pakka-ink">
             {verdict
               ? JSON.stringify(verdict.outbound_llm_payload, null, 2)
-              : "// Trigger a payment on the Consumer View tab to inspect the exact System-2 egress bytes."}
+              : "// Trigger a payment on the Payments & UPI view to inspect System-2 egress bytes and C++ TreeSHAP attributions."}
           </pre>
 
           {verdict && (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="rounded-lg border border-slate-200 p-4">
                 <div className="mb-2 text-xs font-bold uppercase tracking-wider text-pakka-muted">
-                  Hot-Gate ONNX &amp; ProtoCP-Inspired Scores
+                  Hot-Gate ONNX &amp; ProtoCP Scores
                 </div>
                 <div className="space-y-1 font-mono text-xs">
                   <div>action: <strong>{verdict.action}</strong> | latency: <strong>{verdict.in_process_latency_ms}ms</strong></div>
@@ -287,11 +558,10 @@ export const RiskOpsConsole: React.FC<Props> = ({
                 </pre>
               </div>
 
-              {/* Exact Local TreeSHAP Drivers & LARC Monetary Triage */}
               <div className="rounded-lg border border-slate-200 p-4 md:col-span-2">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-pakka-muted">
-                    Exact Local TreeSHAP Log-Odds Drivers &amp; LARC Monetary Triage (Zero LLM)
+                    Exact Local C++ TreeSHAP Log-Odds Drivers &amp; LARC Monetary Triage
                   </div>
                   <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
                     <span className="rounded bg-sky-50 px-2 py-0.5 font-bold text-pakka-navy">
@@ -347,7 +617,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
                   </div>
                 ) : (
                   <div className="text-xs text-pakka-muted">
-                    Exact TreeSHAP computes on flagged or elevated intents (prob &gt;= 0.35) to keep sub-15ms FAST_LANE latency overhead near zero. Trigger a flagged scenario on Consumer View to inspect per-feature log-odds bars.
+                    Exact TreeSHAP runs on flagged or high-value (&gt;= Rs.5,000) intents so FAST_LANE stays under 15ms p95.
                   </div>
                 )}
               </div>
@@ -356,172 +626,9 @@ export const RiskOpsConsole: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 2. Real 10-Bin Quantile PSI & Isolated ONNX Benchmark */}
-      {section === "mrm_bench" && (
-        <div className="space-y-5">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="rounded-lg border border-slate-200 p-4">
-              <div className="mb-2 text-xs font-bold uppercase tracking-wider text-pakka-muted">
-                Stratified Calibration Parity (Synthetic Split)
-              </div>
-              {cal ? (
-                <div className="space-y-1.5 font-mono text-xs">
-                  <div>Overall Legit Flagging: <strong>{(cal.overall_legit_flagging_rate * 100).toFixed(2)}%</strong> (&lt; 1.80% target)</div>
-                  <div>Metro Flagging Rate: <strong>{(cal.metro_legit_flagging_rate * 100).toFixed(2)}%</strong></div>
-                  <div>Tier-3 Flagging Rate: <strong>{(cal.tier3_legit_flagging_rate * 100).toFixed(2)}%</strong></div>
-                  <div>Parity Gap: <strong>{(cal.fairness_parity_gap * 100).toFixed(2)}%</strong> (&lt; 0.50% target)</div>
-                  <div>ROC-AUC: <strong>{cal.roc_auc}</strong> | Recall: <strong>{(cal.scam_recall * 100).toFixed(1)}%</strong></div>
-                </div>
-              ) : (
-                <div className="h-20 animate-pulse rounded bg-slate-100" />
-              )}
-            </div>
-
-            <div className="rounded-lg border border-slate-200 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-pakka-muted">
-                  10-Bin Quantile PSI Drift (RBI Dec 3 MRM)
-                </span>
-                <button
-                  onClick={async () => setDriftDemo(await getDriftDemo())}
-                  className="rounded-md bg-pakka-navy px-2.5 py-1 text-[11px] font-bold text-white"
-                >
-                  Simulate Payday Drift
-                </button>
-              </div>
-              <div className="mb-2 font-mono text-xs">
-                Live Window Scored: <strong>{String(liveWin?.total_scored ?? 0)}</strong> | Live PSI:{" "}
-                <strong>{String(liveWin?.psi ?? 0)}</strong>
-              </div>
-              <div className="mb-2 font-mono text-xs">
-                Page-Hinkley Stat: <strong>{String(liveWin?.page_hinkley_stat ?? 0)}</strong> /{" "}
-                {String(liveWin?.page_hinkley_threshold ?? 2.5)} (
-                <strong className={liveWin?.page_hinkley_alert ? "text-pakka-red" : "text-emerald-700"}>
-                  {liveWin?.page_hinkley_alert ? "CHANGE_POINT_ALERT" : "STABLE"}
-                </strong>
-                )
-              </div>
-              {driftDemo && (
-                <div className="rounded-md border border-amber-300 bg-amber-50 p-2.5 font-mono text-xs">
-                  <div>
-                    Simulated Drift PSI: <strong className="text-pakka-red">{String(driftDemo.psi)}</strong> ({String(driftDemo.status)})
-                  </div>
-                  <div>
-                    Sequential Page-Hinkley: <strong className="text-pakka-red">{String(driftDemo.page_hinkley_stat)}</strong> (alert: {String(driftDemo.page_hinkley_alert)})
-                  </div>
-                  <div className="mt-1 text-[11px] text-pakka-muted">
-                    Computed across exact 10-bin training score quantiles + sequential Page-Hinkley without polluting live MRM counters.
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Progressive IPCW Delayed-Feedback vs Naive Conformal Simulator */}
-          <div className="rounded-lg border border-slate-200 p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-sm font-extrabold text-pakka-navy">
-                  Adaptive Conformal Risk Control (Progressive IPCW vs Naive 5-Day Delay)
-                </div>
-                <div className="text-xs text-pakka-muted">
-                  Models UPI&apos;s 0-to-5-day fraud label lag using 1/G_hat(delta) progressive IPCW and integral alpha_t steering under concept drift at Day 8.
-                </div>
-              </div>
-              <button
-                onClick={async () => setIpcwSim(await getConformalIpcwSim())}
-                className="rounded-lg bg-pakka-navy px-3.5 py-2 text-xs font-bold text-white"
-              >
-                Simulate 5-Day Delayed Feedback
-              </button>
-            </div>
-            {ipcwSim && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-3 font-mono text-xs">
-                  <div className="rounded border border-red-200 bg-red-50 p-2.5">
-                    <div className="text-[11px] text-pakka-muted">Naive Delayed Budget Overshoot</div>
-                    <div className="text-base font-extrabold text-pakka-red">+{ipcwSim.naive_budget_overshoot_pct}%</div>
-                  </div>
-                  <div className="rounded border border-emerald-200 bg-emerald-50 p-2.5">
-                    <div className="text-[11px] text-pakka-muted">Progressive IPCW Budget Overshoot</div>
-                    <div className="text-base font-extrabold text-emerald-700">+{ipcwSim.ipcw_budget_overshoot_pct}%</div>
-                  </div>
-                  <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
-                    <div className="text-[11px] text-pakka-muted">Steered alpha_t (stability ok)</div>
-                    <div className="text-base font-extrabold text-pakka-navy">{ipcwSim.current_alpha_t}</div>
-                    <div className="text-[10px] text-pakka-muted">{ipcwSim.stability_condition}</div>
-                  </div>
-                </div>
-                <div className="max-h-48 overflow-auto rounded border border-slate-200">
-                  <table className="w-full border-collapse text-left font-mono text-[11px]">
-                    <thead className="bg-slate-50 text-pakka-muted">
-                      <tr>
-                        <th className="border-b px-2 py-1.5">Day</th>
-                        <th className="border-b px-2 py-1.5">Drift</th>
-                        <th className="border-b px-2 py-1.5">Naive alpha</th>
-                        <th className="border-b px-2 py-1.5">IPCW alpha</th>
-                        <th className="border-b px-2 py-1.5">Naive Loss</th>
-                        <th className="border-b px-2 py-1.5">IPCW Loss</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {ipcwSim.daily_series.map((d) => (
-                        <tr key={d.day} className={d.drift_active ? "bg-amber-50/40" : ""}>
-                          <td className="px-2 py-1">{d.day}</td>
-                          <td className="px-2 py-1">{d.drift_active ? "YES" : "no"}</td>
-                          <td className="px-2 py-1">{d.naive_alpha_t}</td>
-                          <td className="px-2 py-1 font-bold text-pakka-navy">{d.ipcw_alpha_t}</td>
-                          <td className="px-2 py-1 text-pakka-red">Rs.{d.naive_realized_loss_inr}</td>
-                          <td className="px-2 py-1 text-emerald-700">Rs.{d.ipcw_realized_loss_inr}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Isolated ONNX Concurrency Benchmark */}
-          <div className="rounded-lg border border-slate-200 p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-sm font-extrabold text-pakka-navy">
-                  Isolated ONNX Concurrency Benchmark (POST /api/v1/ops/run-benchmark)
-                </div>
-                <div className="text-xs text-pakka-muted">
-                  Executes 500 real ONNX evaluations at concurrency 25 in scratch state without touching live Sakshya ledger or MRM counters.
-                </div>
-              </div>
-              <button
-                disabled={benchLoading}
-                onClick={() => void handleRunBenchmark()}
-                className="rounded-lg bg-pakka-cyan px-4 py-2 text-xs font-extrabold text-pakka-navyDark hover:opacity-95 disabled:opacity-50"
-              >
-                {benchLoading ? "Running 500 ONNX Requests..." : "Run Isolated 500-Req Benchmark"}
-              </button>
-            </div>
-
-            {benchLoading && (
-              <div className="animate-pulse space-y-2 rounded-lg bg-slate-50 p-4">
-                <div className="h-4 w-1/3 rounded bg-slate-200" />
-                <div className="h-3 w-full rounded bg-slate-200" />
-              </div>
-            )}
-
-            {benchRes && !benchLoading && (
-              <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs">
-                {JSON.stringify(benchRes, null, 2)}
-              </pre>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 3. Live ProtoCP Temporal Mule Ego-Graph & UPI 2.0 Forensics */}
+      {/* 3. PROTOCP MULE GRAPH & URI FORENSICS */}
       {section === "graph_uri" && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          {/* SVG Ego-Graph Topology */}
           <div className="space-y-3 rounded-lg border border-slate-200 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
@@ -553,13 +660,13 @@ export const RiskOpsConsole: React.FC<Props> = ({
                       [egoGraph.payee_vpa]: { x: 360, y: 170, color: "#D92D20" },
                     };
                     warmupNodes.forEach((n, idx) => {
-                      pos[n.id] = { x: 105, y: 38 + idx * 36, color: "#486581" };
+                      pos[n.id] = { x: 115, y: 36 + idx * 34, color: "#486581" };
                     });
                     victimNodes.forEach((n, idx) => {
-                      pos[n.id] = { x: 105, y: 185 + idx * 32, color: "#0284C7" };
+                      pos[n.id] = { x: 115, y: 185 + idx * 30, color: "#0284C7" };
                     });
                     cashoutNodes.forEach((n, idx) => {
-                      pos[n.id] = { x: 615, y: 75 + idx * 62, color: "#B45309" };
+                      pos[n.id] = { x: 605, y: 75 + idx * 60, color: "#B45309" };
                     });
 
                     return (
@@ -575,23 +682,28 @@ export const RiskOpsConsole: React.FC<Props> = ({
                                 ? "#B45309"
                                 : "#0284C7";
                           return (
-                            <g
+                            <line
                               key={`${e.source}-${e.target}-${idx}`}
+                              x1={s.x}
+                              y1={s.y}
+                              x2={t.x}
+                              y2={t.y}
+                              stroke={stroke}
+                              strokeWidth={2}
+                              strokeOpacity={0.75}
                               onClick={() =>
                                 setSelectedGraphItem(
                                   `${e.edge_type}: ${e.source} -> ${e.target} | Rs.${e.amount_inr} | age ${e.age_sec}s`
                                 )
                               }
                               className="cursor-pointer"
-                            >
-                              <line x1={s.x} y1={s.y} x2={t.x} y2={t.y} stroke={stroke} strokeWidth={2} strokeOpacity={0.75} />
-                            </g>
+                            />
                           );
                         })}
                         {egoGraph.nodes.map((n) => {
                           const p = pos[n.id];
                           if (!p) return null;
-                          const r = n.role === "TARGET_PAYEE" ? 20 : 11;
+                          const r = n.role === "TARGET_PAYEE" ? 20 : 10;
                           return (
                             <g
                               key={n.id}
@@ -604,8 +716,10 @@ export const RiskOpsConsole: React.FC<Props> = ({
                               <text
                                 x={p.x}
                                 y={p.y + (n.role === "TARGET_PAYEE" ? 34 : 4)}
-                                textAnchor={n.role === "TARGET_PAYEE" ? "middle" : n.role === "CASHOUT_MULE" ? "start" : "end"}
-                                dx={n.role === "CASHOUT_MULE" ? 16 : n.role === "TARGET_PAYEE" ? 0 : -16}
+                                textAnchor={
+                                  n.role === "TARGET_PAYEE" ? "middle" : n.role === "CASHOUT_MULE" ? "start" : "end"
+                                }
+                                dx={n.role === "CASHOUT_MULE" ? 15 : n.role === "TARGET_PAYEE" ? 0 : -15}
                                 fontSize={10}
                                 fontFamily="monospace"
                                 fill="#0F172A"
@@ -621,8 +735,8 @@ export const RiskOpsConsole: React.FC<Props> = ({
                 </svg>
 
                 <div className="flex flex-wrap gap-3 text-[11px] font-semibold">
-                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#486581]" /> Warm-up Camouflage (Rs.20)</span>
-                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#0284C7]" /> Victim Inflow</span>
+                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#486581]" /> Warm-up (Rs.20)</span>
+                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#0284C7]" /> Burst Inflow</span>
                   <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#D92D20]" /> Target Mule Hub</span>
                   <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#B45309]" /> Fast Cashout</span>
                 </div>
@@ -653,7 +767,6 @@ export const RiskOpsConsole: React.FC<Props> = ({
             )}
           </div>
 
-          {/* UPI 2.0 URI Forensic Tester */}
           <div className="space-y-3 rounded-lg border border-slate-200 p-4">
             <div className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
               UPI 2.0 URI &amp; QR Cryptographic Forensics (Zero LLM)
@@ -713,9 +826,158 @@ export const RiskOpsConsole: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 4. 6-Vector Red-Team Matrix */}
+      {/* 4. QUANTILE PSI, IPCW & BENCHMARK */}
+      {section === "mrm_bench" && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="rounded-lg border border-slate-200 p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-pakka-muted">
+                  Stratified Parity &amp; RAAI Model Card
+                </span>
+                <button
+                  onClick={() => void handleDownloadModelCard()}
+                  className="inline-flex items-center gap-1 rounded bg-pakka-navy px-2.5 py-1 text-[11px] font-bold text-white"
+                >
+                  <Download className="h-3 w-3" /> Signed RAAI Model Card
+                </button>
+              </div>
+              {cal ? (
+                <div className="space-y-1 font-mono text-xs">
+                  <div>Overall Legit Flagging: <strong>{(cal.overall_legit_flagging_rate * 100).toFixed(2)}%</strong> (&lt; 1.80% target)</div>
+                  <div>Metro Flagging Rate: <strong>{(cal.metro_legit_flagging_rate * 100).toFixed(2)}%</strong></div>
+                  <div>Tier-3 Flagging Rate: <strong>{(cal.tier3_legit_flagging_rate * 100).toFixed(2)}%</strong></div>
+                  <div>Parity Gap: <strong>{(cal.fairness_parity_gap * 100).toFixed(2)}%</strong> (&lt; 0.50% target)</div>
+                  <div>ROC-AUC: <strong>{cal.roc_auc}</strong> | Recall: <strong>{(cal.scam_recall * 100).toFixed(1)}%</strong></div>
+                </div>
+              ) : (
+                <div className="h-20 animate-pulse rounded bg-slate-100" />
+              )}
+              {modelCardRes && (
+                <div className="mt-2 rounded border border-emerald-200 bg-emerald-50 p-2 font-mono text-[10px] text-emerald-800">
+                  Signed Ed25519 RBI Dec 2026 Model Card exported.
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-200 p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-pakka-muted">
+                  10-Bin PSI &amp; Sequential Page-Hinkley
+                </span>
+                <button
+                  onClick={async () => setDriftDemo(await getDriftDemo())}
+                  className="rounded-md bg-pakka-navy px-2.5 py-1 text-[11px] font-bold text-white"
+                >
+                  Simulate Payday Drift
+                </button>
+              </div>
+              <div className="mb-1.5 font-mono text-xs">
+                Live Window Scored: <strong>{String(liveWin?.total_scored ?? 0)}</strong> | Live PSI:{" "}
+                <strong>{String(liveWin?.psi ?? 0)}</strong>
+              </div>
+              <div className="mb-2 font-mono text-xs">
+                Page-Hinkley Stat: <strong>{String(liveWin?.page_hinkley_stat ?? 0)}</strong> /{" "}
+                {String(liveWin?.page_hinkley_threshold ?? 2.5)}
+              </div>
+              {driftDemo && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 p-2.5 font-mono text-xs">
+                  <div>
+                    Simulated Drift PSI: <strong className="text-pakka-red">{String(driftDemo.psi)}</strong> ({String(driftDemo.status)})
+                  </div>
+                  <div>
+                    Sequential Page-Hinkley: <strong className="text-pakka-red">{String(driftDemo.page_hinkley_stat)}</strong> (alert: {String(driftDemo.page_hinkley_alert)})
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-extrabold text-pakka-navy">
+                  Adaptive Conformal Risk Control (Progressive IPCW vs Naive 5-Day Delay)
+                </div>
+                <div className="text-xs text-pakka-muted">
+                  Reweights censored 0-to-5-day fraud labels with 1/G_hat(delta) under Day 8 concept drift.
+                </div>
+              </div>
+              <button
+                onClick={async () => setIpcwSim(await getConformalIpcwSim())}
+                className="rounded-lg bg-pakka-navy px-3.5 py-2 text-xs font-bold text-white"
+              >
+                Simulate 5-Day Delayed Feedback
+              </button>
+            </div>
+            {ipcwSim && (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3 font-mono text-xs">
+                <div className="rounded border border-red-200 bg-red-50 p-2.5">
+                  <div className="text-[11px] text-pakka-muted">Naive Budget Overshoot</div>
+                  <div className="text-base font-extrabold text-pakka-red">+{ipcwSim.naive_budget_overshoot_pct}%</div>
+                </div>
+                <div className="rounded border border-emerald-200 bg-emerald-50 p-2.5">
+                  <div className="text-[11px] text-pakka-muted">Progressive IPCW Overshoot</div>
+                  <div className="text-base font-extrabold text-emerald-700">+{ipcwSim.ipcw_budget_overshoot_pct}%</div>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[11px] text-pakka-muted">Steered alpha_t</div>
+                  <div className="text-base font-extrabold text-pakka-navy">{ipcwSim.current_alpha_t}</div>
+                  <div className="text-[10px] text-pakka-muted">{ipcwSim.stability_condition}</div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-extrabold text-pakka-navy">
+                  Isolated ONNX Concurrency Benchmark (POST /api/v1/ops/run-benchmark)
+                </div>
+                <div className="text-xs text-pakka-muted">
+                  500 ONNX evaluations at concurrency 25 with benchmark_mode=True (zero Sakshya or MRM pollution).
+                </div>
+              </div>
+              <button
+                disabled={benchLoading}
+                onClick={() => void handleRunBenchmark()}
+                className="rounded-lg bg-pakka-cyan px-4 py-2 text-xs font-extrabold text-pakka-navyDark disabled:opacity-50"
+              >
+                {benchLoading ? "Running 500 ONNX Requests..." : "Run Isolated 500-Req Benchmark"}
+              </button>
+            </div>
+            {benchRes && (
+              <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs">
+                {JSON.stringify(benchRes, null, 2)}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 5. RED-TEAM MATRIX & WRAPPER ARENA */}
       {section === "redteam" && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          <div className="rounded-lg border border-slate-200 p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
+                Paytm Pakka vs Naive LLM Wrapper Arena (Live Cyrillic + Hinglish Attack)
+              </span>
+              <button
+                onClick={async () => setArenaData(await getWrapperArena())}
+                className="rounded bg-pakka-navy px-2.5 py-1 text-xs font-bold text-white"
+              >
+                Run Arena Comparison
+              </button>
+            </div>
+            {arenaData && (
+              <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs">
+                {JSON.stringify(arenaData, null, 2)}
+              </pre>
+            )}
+          </div>
+
           <div className="flex items-center justify-between">
             <span className="text-xs text-pakka-muted">
               {redTeam?.note || "Team-authored synthetic scenarios for functional verification."}
@@ -756,11 +1018,143 @@ export const RiskOpsConsole: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 4. Atomic Channel-Aware Bank SMS Policy */}
+      {/* 6. ED25519 OFFLINE VERIFIER, MERKLE INCLUSION & SQLITE WAL */}
+      {section === "crypto_audit" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div className="space-y-3 rounded-lg border border-slate-200 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
+                Offline Ed25519 Pack Verifier (Public Key Only)
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-pakka-navy hover:bg-slate-50">
+                  <Upload className="h-3.5 w-3.5" /> Upload Signed Pack JSON
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const txt = await file.text();
+                      setPackText(txt);
+                      setVerifyRes(await verifyEvidencePackOffline(txt, publicKeyHex || undefined));
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <button
+                  onClick={() => void handleGenerateDemoPack()}
+                  className="rounded-md bg-pakka-navy px-2.5 py-1.5 text-[11px] font-bold text-white"
+                >
+                  Generate Signed Pack
+                </button>
+              </div>
+            </div>
+            <textarea
+              rows={9}
+              value={packText}
+              onChange={(e) => setPackText(e.target.value)}
+              placeholder="Generate or upload a signed Tri-Rail pack, then edit 1 rupee to test offline tamper rejection."
+              className="w-full rounded-lg border border-slate-300 p-2.5 font-mono text-[11px]"
+            />
+            <button
+              disabled={!packText}
+              onClick={async () => setVerifyRes(await verifyEvidencePackOffline(packText, publicKeyHex || undefined))}
+              className="rounded-lg bg-pakka-calmBlue px-3.5 py-2 text-xs font-bold text-white disabled:opacity-50"
+            >
+              Verify Offline via Web Crypto API
+            </button>
+            {verifyRes && (
+              <div
+                className={`flex items-start gap-2 rounded-lg border p-3 text-xs font-bold ${
+                  verifyRes.valid
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    : "border-pakka-red bg-red-50 text-pakka-red"
+                }`}
+              >
+                {verifyRes.valid ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <ShieldAlert className="h-4 w-4 shrink-0" />}
+                <div>
+                  <div>{verifyRes.status} [{verifyRes.engine}]</div>
+                  <div className="font-normal">{verifyRes.detail}</div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-3 rounded-lg border border-slate-200 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
+                O(log N) Merkle Proof &amp; SQLite WAL Chain
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  onClick={() => void handleVerifyLatestMerkle(false)}
+                  className="rounded-md bg-pakka-navy px-2.5 py-1.5 text-[11px] font-bold text-white"
+                >
+                  Verify Merkle Proof
+                </button>
+                <button
+                  onClick={() => void handleVerifyLatestMerkle(true)}
+                  className="rounded-md border border-pakka-red px-2.5 py-1.5 text-[11px] font-bold text-pakka-red"
+                >
+                  Tamper Leaf Proof
+                </button>
+                <button
+                  onClick={async () => setAuditRes(await verifyAuditChain())}
+                  className="inline-flex items-center gap-1 rounded-md bg-pakka-calmBlue px-2.5 py-1.5 text-[11px] font-bold text-white"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" /> Verify Chain
+                </button>
+                <button
+                  onClick={async () => setAuditRes(await simulateAuditTamper())}
+                  className="rounded-md bg-pakka-red px-2.5 py-1.5 text-[11px] font-bold text-white"
+                >
+                  Tamper 1 Row
+                </button>
+                <button
+                  onClick={async () => setAuditRes(await resetAuditDemo())}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-pakka-ink hover:bg-slate-50"
+                >
+                  Reset Chain
+                </button>
+              </div>
+            </div>
+
+            {merkleRootInfo && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px]">
+                <div>Merkle Root: <strong>{String(merkleRootInfo.merkle_root)}</strong></div>
+                <div>Leaves: {String(merkleRootInfo.leaf_count)} | Depth: {String(merkleRootInfo.tree_depth)}</div>
+              </div>
+            )}
+            {merkleVerifyRes && (
+              <div
+                className={`rounded-lg border p-2.5 text-xs font-bold ${
+                  merkleVerifyRes.valid
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    : "border-pakka-red bg-red-50 text-pakka-red"
+                }`}
+              >
+                {merkleVerifyRes.valid ? "MERKLE_INCLUSION_VERIFIED" : "MERKLE_PROOF_MISMATCH"} [{merkleVerifyRes.engine}]
+                {merkleProofData?.proof_path && (
+                  <span className="ml-2 font-mono text-[11px]">({merkleProofData.proof_path.length} sibling hashes)</span>
+                )}
+              </div>
+            )}
+
+            <pre className="max-h-56 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs">
+              {JSON.stringify(auditRes, null, 2)}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {/* 7. ATOMIC BANK POLICY */}
       {section === "policy" && (
         <div className="space-y-4">
           <p className="text-xs text-pakka-muted">
-            Updates <span className="font-mono">bank_sms_policy.json</span> atomically via temp file + <span className="font-mono">os.replace()</span> with exact <span className="font-mono">&lt;=</span> comparisons and distinct Maker/Checker IDs. SBI example below is strictly hypothetical.
+            Updates <span className="font-mono">bank_sms_policy.json</span> atomically via temp file +{" "}
+            <span className="font-mono">os.replace()</span> with exact <span className="font-mono">&lt;=</span> comparisons and distinct Maker/Checker IDs.
           </p>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
             <div>
@@ -795,114 +1189,6 @@ export const RiskOpsConsole: React.FC<Props> = ({
           <pre className="max-h-72 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs">
             {JSON.stringify(policyData, null, 2)}
           </pre>
-        </div>
-      )}
-
-      {/* 5. Offline Web Crypto Ed25519 Verifier & SQLite Hash Chain */}
-      {section === "crypto_audit" && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <div className="space-y-3 rounded-lg border border-slate-200 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
-                Offline Ed25519 Pack Verifier (Public Key Only)
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-pakka-navy hover:bg-slate-50">
-                  <Upload className="h-3.5 w-3.5" /> Upload Signed Pack JSON
-                  <input
-                    type="file"
-                    accept=".json,application/json"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      const txt = await file.text();
-                      setPackText(txt);
-                      setVerifyRes(await verifyEvidencePackOffline(txt, publicKeyHex || undefined));
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
-                <button onClick={() => void handleGenerateDemoPack()} className="rounded-md bg-pakka-navy px-2.5 py-1.5 text-[11px] font-bold text-white">
-                  Generate Signed Pack
-                </button>
-              </div>
-            </div>
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={async (e) => {
-                e.preventDefault();
-                const file = e.dataTransfer.files?.[0];
-                if (!file) return;
-                const txt = await file.text();
-                setPackText(txt);
-                setVerifyRes(await verifyEvidencePackOffline(txt, publicKeyHex || undefined));
-              }}
-              className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-[11px] text-pakka-muted"
-            >
-              Drag and drop a downloaded <span className="font-mono">.json</span> claim pack here (or click <strong>Upload Signed Pack JSON</strong> above) to run offline Web Crypto Ed25519 verification.
-            </div>
-            <textarea
-              rows={11}
-              value={packText}
-              onChange={(e) => setPackText(e.target.value)}
-              placeholder="Generate a signed Tri-Rail pack, then edit 1 rupee to test offline tamper rejection."
-              className="w-full rounded-lg border border-slate-300 p-2.5 font-mono text-[11px]"
-            />
-            <button
-              disabled={!packText}
-              onClick={async () => setVerifyRes(await verifyEvidencePackOffline(packText, publicKeyHex || undefined))}
-              className="rounded-lg bg-pakka-calmBlue px-3.5 py-2 text-xs font-bold text-white disabled:opacity-50"
-            >
-              Verify Offline via Web Crypto API
-            </button>
-            {verifyRes && (
-              <div
-                className={`flex items-start gap-2 rounded-lg border p-3 text-xs font-bold ${
-                  verifyRes.valid
-                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                    : "border-pakka-red bg-red-50 text-pakka-red"
-                }`}
-              >
-                {verifyRes.valid ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <ShieldAlert className="h-4 w-4 shrink-0" />}
-                <div>
-                  <div>{verifyRes.status} [{verifyRes.engine}]</div>
-                  <div className="font-normal">{verifyRes.detail}</div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-3 rounded-lg border border-slate-200 p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
-                SQLite WAL SHA-256 Sakshya Chain
-              </span>
-              <div className="flex gap-2">
-                <button
-                  onClick={async () => setAuditRes(await verifyAuditChain())}
-                  className="inline-flex items-center gap-1 rounded-md bg-pakka-calmBlue px-2.5 py-1.5 text-[11px] font-bold text-white"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" /> Verify Chain
-                </button>
-                <button
-                  onClick={async () => setAuditRes(await simulateAuditTamper())}
-                  className="rounded-md bg-pakka-red px-2.5 py-1.5 text-[11px] font-bold text-white"
-                >
-                  Tamper 1 Row
-                </button>
-                <button
-                  onClick={async () => setAuditRes(await resetAuditDemo())}
-                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-pakka-ink hover:bg-slate-50"
-                >
-                  Reset Chain
-                </button>
-              </div>
-            </div>
-            <pre className="max-h-80 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs">
-              {JSON.stringify(auditRes, null, 2)}
-            </pre>
-          </div>
         </div>
       )}
     </div>
