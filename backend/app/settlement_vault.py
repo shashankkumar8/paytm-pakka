@@ -10,10 +10,10 @@ from typing import Any
 
 class HoldToSettleVault:
     """
-    Programmable Hold-to-Settle ('Reversible UPI') Lien Vault.
-    Inspired by NPCI UPI Reserve Pay (NPCI/UPI/OC-228/2025-26, Purpose Code 77 Block-and-Debit),
-    extended into a risk-tiered reversible settlement state machine with autonomous background
-    ProtoCP mule-convergence auto-abort.
+    Prototype Soft Cool-Off Vault Simulator (RFC Simulation Only).
+    Note on regulatory precision: NPCI UPI Reserve Pay (NPCI/UPI/OC-228/2025-26) is capped at
+    Rs.10,000 strictly for verified online merchants and is NOT claimed for high-value P2P holds;
+    Paytm Pakka production protections run strictly inside the TPAP pre-PIN UX layer.
     """
 
     def __init__(self) -> None:

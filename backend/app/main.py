@@ -130,6 +130,21 @@ def _build_fail_open_verdict(intent: PaymentIntent, latency_ms: float, reason: s
             "emergency_override_available": False,
             "safe_exit_pause_available": False,
             "payee_hash": payee_hash,
+            "coercion_stress_score": 0.0,
+            "coercion_stress_flagged": False,
+            "tri_modal_breakdown": {
+                "stream_a_coercion": 0.0,
+                "stream_b_graph_max_sim": 0.0,
+                "stream_b_loop_hops": 0,
+                "stream_c_onnx_prob": 0.0,
+                "pin_gate_mode": "DIRECT_PIN",
+            },
+            "auth_dispatch": {
+                "method": "STANDARD_UPI_PIN",
+                "biometric_revoked": False,
+                "biometric_revocation_reason": "Fail-open sidecar fallback enforced UPI PIN.",
+                "regulatory_basis": "NPCI/UPI/OC-226A (<=Rs.10,000) + RBI/2025-26/79 Para 8 (Risk-Based Step-Up)",
+            },
         }
     }
 
@@ -207,6 +222,13 @@ def evaluate_payment(
         and intent.amount_inr >= float(wallet_store.trusted_contact.get("cosign_threshold_inr", 10_000.0))
     ):
         verdict["settlement_recommendation"] = "HOLD_WITH_FAMILY_COSIGN"
+        verdict["tri_modal_breakdown"]["pin_gate_mode"] = "FAMILY_COSIGN_REQUIRED"
+        verdict["auth_dispatch"] = {
+            "method": "OUT_OF_BAND_FAMILY_COSIGN",
+            "biometric_revoked": bool(intent.biometric_enabled_on_device),
+            "biometric_revocation_reason": "Pakka Parivar out-of-band co-sign required above configured threshold.",
+            "regulatory_basis": "NPCI/UPI/OC-226A (<=Rs.10,000) + RBI/2025-26/79 Para 8 (Risk-Based Step-Up)",
+        }
 
     if not intent.benchmark_mode:
         if verdict["action"] != "FAST_LANE":
@@ -312,6 +334,8 @@ class WalletExecutePaymentRequest(BaseModel):
     mandate_max_amount_inr: float = Field(default=0.0, ge=0.0)
     remark: str = ""
     pin: str = "123456"
+    auth_method: Literal["UPI_PIN", "BIOMETRIC_ON_DEVICE"] = "UPI_PIN"
+    biometric_verified: bool = True
 
 
 class SimulateProbesRequest(BaseModel):
@@ -354,6 +378,8 @@ def execute_wallet_payment(req: WalletExecutePaymentRequest, bg: BackgroundTasks
             is_new_payee=req.is_new_payee,
             remark=req.remark,
             pin=req.pin,
+            auth_method=req.auth_method,
+            biometric_verified=req.biometric_verified,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -371,6 +397,7 @@ def execute_wallet_payment(req: WalletExecutePaymentRequest, bg: BackgroundTasks
             "payee_hash": payee_hash,
             "utr": receipt["utr"],
             "amount_inr": receipt["amount_inr"],
+            "auth_method": req.auth_method,
             "sms_delivered": receipt["sms_delivered"],
         },
     )
@@ -777,6 +804,7 @@ def stream_live_upi_evaluations(
                 "amount_inr": intent.amount_inr,
                 "action": v["action"],
                 "risk_tier": v["risk_tier"],
+                "auth_dispatch_method": v["auth_dispatch"]["method"],
                 "probability": v["probability"],
                 "larc_monetary_index": v["larc_monetary_index"],
                 "latency_ms": v["in_process_latency_ms"],
@@ -1002,12 +1030,17 @@ def create_wallet_cosign_request(req: CosignCreateRequest) -> dict:
 class CosignResolveRequest(BaseModel):
     request_id: str = Field(min_length=1)
     decision: Literal["APPROVE", "REJECT"]
+    trigger_panic_switch: bool = False
 
 
 @app.post("/api/v1/wallet/cosign/resolve")
 def resolve_wallet_cosign_request(req: CosignResolveRequest) -> dict:
     try:
-        resolved = wallet_store.resolve_pending_cosign(req.request_id, req.decision)
+        resolved = wallet_store.resolve_pending_cosign(
+            req.request_id,
+            req.decision,
+            trigger_panic_switch=req.trigger_panic_switch,
+        )
         linked_lease_id = resolved.get("lease_id")
         if linked_lease_id:
             cur_lease = vault.get_lease(linked_lease_id)

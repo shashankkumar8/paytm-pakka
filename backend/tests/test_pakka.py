@@ -1126,9 +1126,201 @@ def test_50_behavioral_coercion_telemetry_flags_dictated_payment() -> None:
     assert v["settlement_recommendation"] == "HOLD_TO_SETTLE_LIEN"
     assert len(v["pipeline_trace"]) == 5
 
-    # Reset cleanly after full 50-test suite
+
+def test_51_biometric_fast_lane_under_10k_and_dynamic_revocation_on_risk() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    kirana = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "bio-kirana-51",
+            "sender_id": "consumer_bio_51",
+            "payee_vpa": "gupta.kirana@okhdfcbank",
+            "amount_inr": 180.0,
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "is_new_payee": False,
+            "biometric_enabled_on_device": True,
+            "in_known_safe_location": True,
+            "benchmark_mode": False,
+        },
+    )
+    assert kirana.status_code == 200
+    kv = kirana.json()["pakka_verdict"]
+    assert kv["action"] == "FAST_LANE"
+    assert kv["auth_dispatch"]["method"] == "BIOMETRIC_FAST_LANE"
+    assert kv["auth_dispatch"]["biometric_revoked"] is False
+
+    bio_settle = client.post(
+        "/api/v1/wallet/execute-payment",
+        json={
+            "sender_id": "consumer_bio_51",
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "payee_name": "Gupta Kirana Store",
+            "payee_vpa": "gupta.kirana@okhdfcbank",
+            "amount_inr": 180.0,
+            "is_new_payee": False,
+            "auth_method": "BIOMETRIC_ON_DEVICE",
+            "biometric_verified": True,
+            "pin": "",
+        },
+    )
+    assert bio_settle.status_code == 200
+    assert bio_settle.json()["receipt"]["auth_method"] == "BIOMETRIC_ON_DEVICE"
+
+    gallery = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "bio-gallery-51",
+            "sender_id": "consumer_bio_51",
+            "payee_vpa": "refund.help@okaxis",
+            "amount_inr": 7600.0,
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "is_new_payee": True,
+            "qr_from_gallery": True,
+            "biometric_enabled_on_device": True,
+            "in_known_safe_location": True,
+            "benchmark_mode": False,
+        },
+    )
+    assert gallery.status_code == 200
+    gv = gallery.json()["pakka_verdict"]
+    assert gv["auth_dispatch"]["method"] == "STEP_UP_BIOMETRIC_REVOKED_PIN"
+    assert gv["auth_dispatch"]["biometric_revoked"] is True
+
+
+def test_52_known_safe_location_and_biometric_settlement_cap_10k() -> None:
+    from app.main import policy, wallet_store
+
+    outside = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "loc-out-52",
+            "sender_id": "consumer_loc_52",
+            "payee_vpa": "gupta.kirana@okhdfcbank",
+            "amount_inr": 500.0,
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "is_new_payee": False,
+            "biometric_enabled_on_device": True,
+            "in_known_safe_location": False,
+            "benchmark_mode": False,
+        },
+    )
+    assert outside.status_code == 200
+    ov = outside.json()["pakka_verdict"]
+    assert ov["auth_dispatch"]["method"] == "STEP_UP_BIOMETRIC_REVOKED_PIN"
+    assert ov["auth_dispatch"]["biometric_revoked"] is True
+
+    with pytest.raises(ValueError, match="10,000"):
+        wallet_store.execute_upi_payment(
+            policy=policy,
+            bank_code="HDFC",
+            direction="DEBIT",
+            channel="UPI",
+            sim_date=date(2027, 1, 2),
+            payee_name="High Amt",
+            payee_vpa="test@okaxis",
+            amount_inr=12_000.0,
+            auth_method="BIOMETRIC_ON_DEVICE",
+            biometric_verified=True,
+        )
+
+    over_cap = client.post(
+        "/api/v1/wallet/execute-payment",
+        json={
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "payee_name": "High Amt",
+            "payee_vpa": "test@okaxis",
+            "amount_inr": 12000.0,
+            "auth_method": "BIOMETRIC_ON_DEVICE",
+            "biometric_verified": True,
+        },
+    )
+    assert over_cap.status_code == 400
+
+
+def test_53_tri_modal_fusion_with_screen_share_and_loop_tagging() -> None:
+    resp = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "trimodal-53",
+            "sender_id": "senior_53",
+            "payee_vpa": "safe.rbi.verify@ybl",
+            "amount_inr": 25000.0,
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "is_new_payee": True,
+            "keystroke_flight_cv": 0.72,
+            "paste_to_pay_ms": 950.0,
+            "app_switch_count": 2,
+            "screen_share_suspected": True,
+            "benchmark_mode": False,
+        },
+    )
+    assert resp.status_code == 200
+    v = resp.json()["pakka_verdict"]
+    assert v["coercion_stress_score"] >= 0.60
+    assert "BEHAVIORAL_COERCION_STRESS" in v["reason_codes"]
+    assert "tri_modal_breakdown" in v
+    assert v["tri_modal_breakdown"]["stream_b_loop_hops"] >= 1
+
+    ego = client.get("/api/v1/ops/graph-ego/safe.rbi.verify@ybl").json()
+    assert ego["loop_hops_detected"] >= 1
+    assert any(e["edge_type"] == "LOOP_HOP" for e in ego["edges"])
+
+
+def test_54_pakka_parivar_cosign_reject_with_panic_switch() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    tc = client.post(
+        "/api/v1/wallet/trusted-contact",
+        json={"name": "Meera Sharma", "mobile": "9811122233", "relationship": "Spouse"},
+    )
+    assert tc.status_code == 200
+    created = client.post(
+        "/api/v1/wallet/cosign/request",
+        json={"payee_name": "Cyber Desk Coercion", "amount_inr": 35000.0, "risk_reason": "COERCION_MULE_RING"},
+    ).json()
+    resolved = client.post(
+        "/api/v1/wallet/cosign/resolve",
+        json={"request_id": created["request_id"], "decision": "REJECT", "trigger_panic_switch": True},
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["status"] == "REJECTED"
+    assert resolved.json()["panic_stop_switch_active"] is True
+    w = client.get("/api/v1/wallet/state").json()
+    assert w["panic_stop_switch_active"] is True
+    assert any(t["status"] == "PROTECTED_ZERO_LOSS" for t in w["passbook"])
+    client.post("/api/v1/wallet/panic-switch/false")
+
+
+def test_55_sse_live_stream_includes_auth_dispatch_tier() -> None:
+    with client.stream("GET", "/api/v1/ops/live-stream?attack_wave=true&count=8") as resp:
+        assert resp.status_code == 200
+        frames = [json.loads(line.removeprefix("data: ")) for line in resp.iter_lines() if line.startswith("data: ")]
+    assert len(frames) == 8
+    assert all("auth_dispatch_method" in f for f in frames)
+
+
+def test_56_clean_post_suite_wallet_and_health_reset() -> None:
     w = client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"}).json()
     assert w["balance_inr"] == 62450.0
     assert w["reserved_lien_inr"] == 0.0
+    assert client.get("/api/v1/health").json()["status"] == "ok"
+
 
 

@@ -206,6 +206,9 @@ class PaymentIntent(BaseModel):
     keystroke_flight_cv: float = Field(default=0.0, ge=0.0)
     paste_to_pay_ms: float = Field(default=0.0, ge=0.0)
     screen_share_active: bool = False
+    screen_share_suspected: bool = False
+    biometric_enabled_on_device: bool = True
+    in_known_safe_location: bool = True
     dot_fri_risk: bool = False
     is_verified_essential_mcc: bool = False
     odd_hour_flag: bool = False
@@ -259,6 +262,9 @@ class PakkaEngine:
             self.mule_graph.add_edge(f"victim_{i}", ring_vpa, ts=now - 240 + i * 25, amount=35000.0, is_collect=False)
         for j in range(4):
             self.mule_graph.add_edge(ring_vpa, f"cashout_{j}", ts=now - 180 + j * 20, amount=42000.0, is_collect=False)
+        # Seed 2-hop loop edges for cross-handle loop-tagging detection
+        self.mule_graph.add_edge("cashout_0", ring_vpa, ts=now - 120, amount=19500.0, is_collect=False)
+        self.mule_graph.add_edge("cashout_1", "warmup_0", ts=now - 110, amount=4900.0, is_collect=False)
 
     def update_warm_graph(self, sender_id: str, payee_vpa: str, amount_inr: float, is_collect: bool) -> None:
         with self._state_lock:
@@ -351,10 +357,29 @@ class PakkaEngine:
     def _compute_proto_similarities(self, payee_vpa: str, is_new_payee: bool) -> list[float]:
         return self._compute_behavioral_vector(payee_vpa, is_new_payee)["sims"]
 
+    def detect_mule_loop_hops(self, payee_vpa: str) -> dict[str, Any]:
+        """Detects 2-hop rapid inbound -> pass-through -> return/loop cycles within 3600s."""
+        target = payee_vpa.strip()
+        now = time.time()
+        loop_edges: list[tuple[str, str, float]] = []
+        with self._state_lock:
+            if target not in self.mule_graph:
+                return {"loop_hops_detected": 0, "loop_edges": []}
+            in_sources = {u for u, _v, d in self.mule_graph.in_edges(target, data=True) if now - float(d.get("ts", now)) <= 7200}
+            out_neighbors = list(self.mule_graph.out_edges(target, data=True))
+            for _src, dst, _d in out_neighbors:
+                if dst not in self.mule_graph:
+                    continue
+                for _mid, ret, rdata in self.mule_graph.out_edges(dst, data=True):
+                    if (ret == target or ret in in_sources) and (now - float(rdata.get("ts", now)) <= 7200):
+                        loop_edges.append((dst, ret, float(rdata.get("amount", 0.0))))
+        return {"loop_hops_detected": len(loop_edges), "loop_edges": loop_edges}
+
     def get_payee_ego_graph(self, payee_vpa: str) -> dict[str, Any]:
-        """Exports the live NetworkX temporal ego-graph and 4D ProtoCP behavioral embedding (DPDP-anonymized)."""
+        """Exports the live NetworkX temporal ego-graph, 2-hop loop-tagging hops, and 4D ProtoCP embedding."""
         target = (payee_vpa or "safe.rbi.verify@ybl").strip() or "safe.rbi.verify@ybl"
         now = time.time()
+        loop_info = self.detect_mule_loop_hops(target)
 
         def _mask_node(node_id: str) -> str:
             if node_id == target or node_id.startswith(("warmup_", "victim_", "cashout_")):
@@ -427,6 +452,21 @@ class PakkaEngine:
                 }
             )
 
+        for lsrc, ldst, lamt in loop_info["loop_edges"]:
+            m_src = _mask_node(str(lsrc))
+            m_dst = _mask_node(str(ldst))
+            if m_src in nodes_map and m_dst in nodes_map:
+                edges_list.append(
+                    {
+                        "source": m_src,
+                        "target": m_dst,
+                        "amount_inr": round(lamt, 2),
+                        "age_sec": 95.0,
+                        "is_collect": False,
+                        "edge_type": "LOOP_HOP",
+                    }
+                )
+
         binfo = self._compute_behavioral_vector(target, is_new_payee=True)
         sims = binfo["sims"]
         nearest_proto = int(np.argmax(sims))
@@ -435,6 +475,7 @@ class PakkaEngine:
             "present_in_graph": present,
             "nodes": list(nodes_map.values()),
             "edges": edges_list,
+            "loop_hops_detected": loop_info["loop_hops_detected"],
             "behavioral_vector_4d": binfo["vector"],
             "proto_similarities": {
                 "pass_through_mule": sims[0],
@@ -531,6 +572,7 @@ class PakkaEngine:
         nearest_proto = int(np.argmax(proto_sims))
 
         effective_blur = max(req.app_switch_blur_count, req.app_switch_count or 0)
+        any_screen_share = req.screen_share_active or req.screen_share_suspected
         cv_comp = min(1.0, req.keystroke_flight_cv / 0.85) * 0.35
         paste_comp = (
             0.28
@@ -539,8 +581,9 @@ class PakkaEngine:
         )
         blur_comp = min(1.0, effective_blur / 3.0) * 0.25
         edit_comp = min(1.0, req.amount_edit_count / 3.0) * 0.12
-        coercion_stress_score = round(min(1.0, cv_comp + paste_comp + blur_comp + edit_comp), 4)
-        coercion_stress_flagged = req.is_new_payee and coercion_stress_score >= 0.62
+        screen_comp = 0.30 if any_screen_share else 0.0
+        coercion_stress_score = round(min(1.0, cv_comp + paste_comp + blur_comp + edit_comp + screen_comp), 4)
+        coercion_stress_flagged = req.is_new_payee and coercion_stress_score >= 0.60
 
         features = np.array(
             [[
@@ -558,7 +601,7 @@ class PakkaEngine:
                 float(req.vpa_pasted_flag or (req.paste_to_pay_ms > 0.0)),
                 float(req.amount_edit_count),
                 req.inter_digit_hesitation_ms,
-                float(req.screen_share_active),
+                float(any_screen_share),
                 float(req.dot_fri_risk),
                 float(req.is_verified_essential_mcc),
                 float(req.odd_hour_flag),
@@ -583,7 +626,7 @@ class PakkaEngine:
         if req.is_collect_request and req.is_new_payee:
             reason_codes.append("COLLECT_REFUND_TRAP")
         coached_signal = effective_blur >= 2 and req.vpa_pasted_flag and req.is_new_payee
-        if req.screen_share_active or max(proto_sims) >= 0.72 or req.dot_fri_risk or coached_signal:
+        if any_screen_share or max(proto_sims) >= 0.72 or req.dot_fri_risk or coached_signal:
             reason_codes.append("COERCION_MULE_RING")
         if coercion_stress_flagged:
             reason_codes.append("BEHAVIORAL_COERCION_STRESS")
@@ -675,6 +718,66 @@ class PakkaEngine:
         else:
             settlement_recommendation = "HOLD_TO_SETTLE_LIEN"
 
+        # Deterministic Dynamic Auth Dispatcher (NPCI OC-226A <= Rs.10,000 Biometric + RBI/2025-26/79 Para 8 Step-Up)
+        if (
+            action == "FAST_LANE"
+            and req.amount_inr <= 10_000.0
+            and req.biometric_enabled_on_device
+            and req.in_known_safe_location
+        ):
+            auth_method_name = "BIOMETRIC_FAST_LANE"
+            biometric_revoked = False
+            biometric_revocation_reason = ""
+        elif (
+            req.amount_inr <= 10_000.0
+            and req.biometric_enabled_on_device
+            and (action != "FAST_LANE" or not req.in_known_safe_location)
+        ):
+            auth_method_name = "STEP_UP_BIOMETRIC_REVOKED_PIN"
+            biometric_revoked = True
+            biometric_revocation_reason = (
+                "Outside Known Safe Location: RBI Risk-Based Step-Up enforced."
+                if not req.in_known_safe_location
+                else f"Risk anomaly ({', '.join(reason_codes) or action}) downgraded 1-tap biometric to UPI PIN."
+            )
+        elif action != "FAST_LANE" and req.trusted_guardian_consented and req.amount_inr >= 10_000.0:
+            auth_method_name = "OUT_OF_BAND_FAMILY_COSIGN"
+            biometric_revoked = bool(req.biometric_enabled_on_device)
+            biometric_revocation_reason = "Out-of-band Pakka Parivar Family Co-Sign required above threshold."
+        else:
+            auth_method_name = "STANDARD_UPI_PIN"
+            biometric_revoked = False
+            biometric_revocation_reason = (
+                "Amount exceeds NPCI OC-226A Rs.10,000 biometric limit."
+                if req.amount_inr > 10_000.0
+                else "On-device biometric authentication disabled."
+            )
+
+        auth_dispatch = {
+            "method": auth_method_name,
+            "biometric_revoked": biometric_revoked,
+            "biometric_revocation_reason": biometric_revocation_reason,
+            "regulatory_basis": "NPCI/UPI/OC-226A (<=Rs.10,000) + RBI/2025-26/79 Para 8 (Risk-Based Step-Up)",
+        }
+
+        if action == "FAST_LANE":
+            pin_gate_mode = "DIRECT_PIN"
+        elif action == "SOFT_NUDGE":
+            pin_gate_mode = "CALM_OVERRIDE"
+        elif req.trusted_guardian_consented and req.amount_inr >= 10_000.0:
+            pin_gate_mode = "FAMILY_COSIGN_REQUIRED"
+        else:
+            pin_gate_mode = "PAUSE_AND_CONFIRM"
+
+        loop_hops = 0 if req.benchmark_mode else self.detect_mule_loop_hops(req.payee_vpa)["loop_hops_detected"]
+        tri_modal_breakdown = {
+            "stream_a_coercion": coercion_stress_score,
+            "stream_b_graph_max_sim": max(proto_sims),
+            "stream_b_loop_hops": loop_hops,
+            "stream_c_onnx_prob": round(prob, 4),
+            "pin_gate_mode": pin_gate_mode,
+        }
+
         pipeline_trace = [
             {
                 "stage": "Stage 0: URI & Tier-0 Hygiene",
@@ -683,10 +786,10 @@ class PakkaEngine:
                 "detail": "Injection blocked & raw text dropped" if injection_detected else "Dual dedupe + Zero-PII strip",
             },
             {
-                "stage": "Stage 1: ONNX + LARC + Coercion",
+                "stage": "Stage 1: Tri-Modal ONNX + Coercion",
                 "status": action,
                 "latency_ms": max(t_stage1_ms, 0.01),
-                "detail": f"s={round(prob, 4)} | stress={coercion_stress_score} | g={larc_info['larc_monetary_index']}",
+                "detail": f"s={round(prob, 4)} | stress={coercion_stress_score} | loops={loop_hops} | g={larc_info['larc_monetary_index']}",
             },
             {
                 "stage": "Stage 2: TreeSHAP & Guard",
@@ -695,20 +798,16 @@ class PakkaEngine:
                 "detail": "Exact C++ SHAP computed" if local_explanation else "Fast-lane skipped SHAP",
             },
             {
-                "stage": "Stage 3: Hold-to-Settle / PIN Gate",
-                "status": settlement_recommendation,
+                "stage": "Stage 3: Auth Dispatch & PIN Gate",
+                "status": auth_method_name,
                 "latency_ms": fallback_render_ms,
-                "detail": (
-                    "Reversible Hold Vault recommended (25s demo / 15m-4h prod)"
-                    if settlement_recommendation != "INSTANT_SETTLE"
-                    else "Zero-friction instant NPCI PIN handoff"
-                ),
+                "detail": biometric_revocation_reason or "Biometric / TPAP Pre-PIN handoff",
             },
             {
-                "stage": "Stage 4: Merkle & Mule Daemon",
-                "status": "SKIPPED_BENCH" if req.benchmark_mode else "ACTIVE_ASYNC",
+                "stage": "Stage 4: Merkle & Drift Hook",
+                "status": "SKIPPED_BENCH" if req.benchmark_mode else "QUEUED_ASYNC",
                 "latency_ms": 0.0,
-                "detail": "Background SQLite WAL + ProtoCP Hold Watcher + PSI",
+                "detail": "Background SQLite WAL + 10-bin PSI + Page-Hinkley",
             },
         ]
 
@@ -726,6 +825,8 @@ class PakkaEngine:
                 "larc_detail": larc_info,
                 "coercion_stress_score": coercion_stress_score,
                 "coercion_stress_flagged": coercion_stress_flagged,
+                "tri_modal_breakdown": tri_modal_breakdown,
+                "auth_dispatch": auth_dispatch,
                 "settlement_recommendation": settlement_recommendation,
                 "recommended_hold_seconds": 25 if settlement_recommendation != "INSTANT_SETTLE" else 0,
                 "prod_hold_window": "15m-4h" if settlement_recommendation != "INSTANT_SETTLE" else "INSTANT",

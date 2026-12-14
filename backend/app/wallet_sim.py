@@ -153,11 +153,22 @@ class DemoWalletStore:
         is_new_payee: bool = True,
         remark: str = "",
         pin: str = "123456",
+        auth_method: str = "UPI_PIN",
+        biometric_verified: bool = True,
     ) -> dict[str, Any]:
-        if not isinstance(pin, str) or len(pin) != 6 or not pin.isdigit():
-            raise ValueError("Invalid 6-digit UPI PIN.")
+        norm_auth = auth_method.upper().strip()
+        if norm_auth not in ("UPI_PIN", "BIOMETRIC_ON_DEVICE"):
+            raise ValueError("Unsupported auth_method. Use 'UPI_PIN' or 'BIOMETRIC_ON_DEVICE'.")
         if amount_inr <= 0:
             raise ValueError("Amount must be greater than zero.")
+        if norm_auth == "BIOMETRIC_ON_DEVICE":
+            if not biometric_verified:
+                raise ValueError("On-device biometric verification required.")
+            if amount_inr > 10_000.0:
+                raise ValueError("NPCI OC-226A caps Biometric UPI payments strictly at Rs.10,000; 6-digit UPI PIN required.")
+        else:
+            if not isinstance(pin, str) or len(pin) != 6 or not pin.isdigit():
+                raise ValueError("Invalid 6-digit UPI PIN.")
 
         norm_bank = bank_code.upper().strip()
         norm_dir = direction.upper().strip()
@@ -198,6 +209,7 @@ class DemoWalletStore:
                 "sms_delivered": sms_delivered,
                 "sms_suppression_reason": suppression_reason,
                 "is_new_payee": is_new_payee,
+                "auth_method": norm_auth,
                 "remark": remark,
             }
             self.passbook.insert(0, record)
@@ -473,7 +485,12 @@ class DemoWalletStore:
                 "guardian_liability": "ZERO_LIABILITY",
             }
 
-    def resolve_pending_cosign(self, request_id: str, decision: str) -> dict[str, Any]:
+    def resolve_pending_cosign(
+        self,
+        request_id: str,
+        decision: str,
+        trigger_panic_switch: bool = False,
+    ) -> dict[str, Any]:
         norm = decision.upper().strip()
         if norm not in ("APPROVE", "REJECT"):
             raise ValueError("Co-sign decision must be 'APPROVE' or 'REJECT'.")
@@ -481,6 +498,32 @@ class DemoWalletStore:
             if not self.pending_cosign or self.pending_cosign.get("request_id") != request_id:
                 raise ValueError("No matching pending co-sign request found.")
             self.pending_cosign["status"] = "APPROVED" if norm == "APPROVE" else "REJECTED"
+            if norm == "REJECT":
+                self._utr_seq += 1
+                amt = float(self.pending_cosign.get("amount_inr", 0.0))
+                self.passbook.insert(
+                    0,
+                    {
+                        "txn_id": f"PARIVAR_BLK_{self._utr_seq:04d}",
+                        "utr": f"PARIVAR_{self._utr_seq:04d}",
+                        "payee_name": self.pending_cosign.get("payee_name", "Blocked Payee"),
+                        "payee_vpa": "blocked.by.parivar@upi",
+                        "amount_inr": round(amt, 2),
+                        "amount_saved_inr": round(amt, 2),
+                        "txn_date": date(2027, 1, 2).isoformat(),
+                        "bank_code": self.bank_code,
+                        "direction": "DEBIT",
+                        "channel": "UPI",
+                        "status": "PROTECTED_ZERO_LOSS",
+                        "action_taken": "PAKKA_PARIVAR_COSIGN_REJECT",
+                        "reason_codes": [self.pending_cosign.get("risk_reason", "FAMILY_REJECTED")],
+                        "sms_delivered": True,
+                        "sms_suppression_reason": "",
+                    },
+                )
+                if trigger_panic_switch:
+                    self.panic_stop_switch_active = True
+            self.pending_cosign["panic_stop_switch_active"] = self.panic_stop_switch_active
             return copy.deepcopy(self.pending_cosign)
 
     def verify_merchant_credit(
