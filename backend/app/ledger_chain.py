@@ -155,6 +155,7 @@ class SakshyaLedger:
             "merkle_root": levels[-1][0],
             "leaf_count": len(leaves),
             "tree_depth": max(0, len(levels) - 1),
+            "latest_event_id": int(rows[-1]["id"]) if rows else None,
         }
 
     def get_merkle_proof(self, event_id: int) -> dict:

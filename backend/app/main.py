@@ -3,18 +3,26 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import date
 import hashlib
+import json
 import os
 import random
 import threading
 import time
-from typing import Literal
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from typing import Any, Literal
+from fastapi import BackgroundTasks, Body, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.engine import PakkaEngine, PaymentIntent
 from app.ledger_chain import SakshyaLedger
+from app.legal_trust import (
+    DPDPConsentStore,
+    build_legal_dossier,
+    build_raai_model_card,
+    render_legal_dossier_pdf,
+    run_wrapper_vs_pakka_arena,
+)
 from app.rbi_2027 import ClaimInput, compute_tri_rail_claim
 from app.resilience import (
     PUBLIC_KEY_HEX,
@@ -26,7 +34,8 @@ from app.resilience import (
     sign_evidence_pack,
     verify_signed_evidence_pack,
 )
-from app.upi_forensics import inspect_upi_uri
+from app.screenshot_forensics import analyze_receipt_image, generate_sample_receipt_png
+from app.upi_forensics import get_sample_qr_preset_png, inspect_upi_uri
 from app.wallet_sim import DemoWalletStore
 
 ALLOWED_ORIGINS = os.getenv(
@@ -50,6 +59,7 @@ replay_cache = IdempotentReplayCache(max_items=10_000, ttl_sec=300.0)
 ledger = SakshyaLedger()
 engine = PakkaEngine(policy=policy, breaker=breaker)
 wallet_store = DemoWalletStore()
+dpdp_store = DPDPConsentStore()
 
 _fail_open_lock = threading.Lock()
 fail_open_events_count = 0
@@ -161,6 +171,8 @@ def evaluate_payment(
 
     verdict = result["pakka_verdict"]
     if not intent.benchmark_mode:
+        if verdict["action"] != "FAST_LANE":
+            dpdp_store.record_optional_log()
         bg.add_task(
             ledger.append_event,
             f"PRE_PIN_{verdict['action']}",
@@ -567,3 +579,263 @@ def simulate_conformal_ipcw() -> dict:
 @app.get("/api/v1/ops/benchmark")
 def get_calibration_summary() -> dict:
     return engine.calibration
+
+
+@app.get("/api/v1/upi/sample-qr/{preset}")
+def get_sample_qr(preset: str) -> Response:
+    try:
+        png_bytes = get_sample_qr_preset_png(preset)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Content-Disposition": f'attachment; filename="pakka_qr_{preset}.png"'},
+    )
+
+
+@app.get("/api/v1/merchant/sample-receipt/{kind}")
+def get_sample_merchant_receipt(kind: str) -> Response:
+    norm = kind.strip().lower()
+    if norm not in ("genuine", "forged"):
+        raise HTTPException(status_code=400, detail="kind must be 'genuine' or 'forged'.")
+    png_bytes = generate_sample_receipt_png(
+        amount_inr=499,
+        utr="70270102001",
+        payee="Gupta Kirana Store",
+        forged=(norm == "forged"),
+    )
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Content-Disposition": f'attachment; filename="paytm_receipt_{norm}.png"'},
+    )
+
+
+@app.post("/api/v1/merchant/verify-screenshot")
+async def verify_merchant_screenshot(
+    utr: str = Form(...),
+    claimed_amount_inr: float = Form(...),
+    bank_code: str = Form("HDFC"),
+    sim_date: date = Form(date(2027, 1, 2)),
+    file: UploadFile | None = File(default=None),
+) -> dict:
+    image_forensics = None
+    if file is not None:
+        raw_bytes = await file.read()
+        if raw_bytes:
+            try:
+                image_forensics = analyze_receipt_image(raw_bytes)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid image file: {exc}") from exc
+    return wallet_store.verify_merchant_credit(
+        utr=utr,
+        claimed_amount_inr=claimed_amount_inr,
+        bank_code=bank_code,
+        sim_date=sim_date,
+        policy=policy,
+        image_forensics=image_forensics,
+    )
+
+
+def _resolve_dossier_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    ncrp_ack_no = str(payload.get("ncrp_ack_no") or "PENDING_1930_FILING")
+    device_label = str(payload.get("device_label") or "Paytm Pakka Web Client")
+
+    if "signed_claim_pack" in payload and isinstance(payload["signed_claim_pack"], dict):
+        signed_pack = payload["signed_claim_pack"]
+    elif "cryptographic_proof" in payload:
+        signed_pack = payload
+    else:
+        claim_req = ClaimInput.model_validate(payload)
+        receipt = ledger.append_event(
+            event_type="TRI_RAIL_CLAIM_PACK_GENERATED",
+            psp_handle=claim_req.psp_handle,
+            payload={
+                "utr_count": len(claim_req.incidents),
+                "aggregate_gross_loss_inr": sum(t.amount_inr for t in claim_req.incidents),
+            },
+        )
+        raw_pack = compute_tri_rail_claim(claim_req, receipt["curr_hash"])
+        signed_pack = sign_evidence_pack(raw_pack)
+        mproof = ledger.get_merkle_proof(int(receipt["id"]))
+        return build_legal_dossier(signed_pack, merkle_proof=mproof, ncrp_ack_no=ncrp_ack_no, device_label=device_label)
+
+    # Resolve Merkle root & proof if ledger has records
+    merkle_root = ledger.get_merkle_root()
+    mproof = {"merkle_root": merkle_root["merkle_root"], "leaf_count": merkle_root["leaf_count"], "proof_path": []}
+    if merkle_root.get("latest_event_id") is not None:
+        cand = ledger.get_merkle_proof(int(merkle_root["latest_event_id"]))
+        if cand.get("found"):
+            mproof = cand
+    return build_legal_dossier(signed_pack, merkle_proof=mproof, ncrp_ack_no=ncrp_ack_no, device_label=device_label)
+
+
+@app.post("/api/v1/claims/legal-dossier")
+def generate_legal_dossier_json(payload: dict[str, Any] = Body(...)) -> dict:
+    try:
+        return _resolve_dossier_from_payload(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/claims/legal-dossier.pdf")
+def download_legal_dossier_pdf(payload: dict[str, Any] = Body(...)) -> Response:
+    try:
+        dossier = _resolve_dossier_from_payload(payload)
+        pdf_bytes = render_legal_dossier_pdf(dossier)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="paytm_pakka_rbi_bsa63_dossier.pdf"'},
+    )
+
+
+@app.get("/api/v1/ops/live-stream")
+def stream_live_upi_evaluations(
+    attack_wave: bool = Query(default=False),
+    count: int = Query(default=24, ge=1, le=60),
+) -> StreamingResponse:
+    """Streams live benchmark-isolated ONNX evaluations + Page-Hinkley stat + adaptive alpha_t via SSE."""
+    def _event_gen():
+        rng = random.Random(202701 if attack_wave else 202702)
+        ph = PageHinkleyDetector(delta=0.015, threshold=2.5, min_samples=10)
+        alpha_t = engine.conformal_rc.current_alpha_t
+        for i in range(count):
+            is_attack = attack_wave and (i >= count // 3)
+            intent = PaymentIntent(
+                idempotency_key=f"sse-{i}-{int(time.time() * 1000)}",
+                sender_id=f"sse_user_{i % 20}",
+                payee_vpa="safe.rbi.verify@ybl" if is_attack else f"kirana_{i}@okhdfcbank",
+                amount_inr=round(rng.uniform(12000.0, 42000.0), 2) if is_attack else round(rng.choice([180.0, 320.0, 490.0, 1250.0]), 2),
+                bank_code="HDFC",
+                direction="DEBIT",
+                channel="UPI",
+                sim_date=date(2027, 1, 2),
+                is_new_payee=is_attack or (rng.random() < 0.15),
+                qr_from_gallery=is_attack and (i % 2 == 0),
+                app_switch_blur_count=3 if is_attack else 0,
+                vpa_pasted_flag=is_attack,
+                benchmark_mode=True,
+            )
+            res = engine.evaluate(intent)
+            v = res["pakka_verdict"]
+            ph_state = ph.update(v["probability"])
+            alpha_t = round(max(0.005, min(0.030, alpha_t + (0.015 - v["probability"]) * 0.01)), 4)
+            frame = {
+                "seq": i + 1,
+                "payee_hash": v["payee_hash"],
+                "amount_inr": intent.amount_inr,
+                "action": v["action"],
+                "risk_tier": v["risk_tier"],
+                "probability": v["probability"],
+                "larc_monetary_index": v["larc_monetary_index"],
+                "latency_ms": v["in_process_latency_ms"],
+                "page_hinkley_stat": ph_state["ph_stat"],
+                "page_hinkley_alert": ph_state["alert"],
+                "alpha_t": alpha_t,
+            }
+            yield f"data: {json.dumps(frame)}\n\n"
+            time.sleep(0.01)
+
+    return StreamingResponse(_event_gen(), media_type="text/event-stream")
+
+
+@app.get("/api/v1/ops/raai-model-card")
+def get_signed_raai_model_card() -> dict:
+    with _fail_open_lock:
+        fo = fail_open_events_count
+    return build_raai_model_card(engine, ledger, policy, fo)
+
+
+@app.get("/api/v1/ops/wrapper-arena")
+def get_wrapper_vs_pakka_arena() -> dict:
+    return run_wrapper_vs_pakka_arena(engine)
+
+
+@app.get("/api/v1/audit/merkle-root")
+def get_ledger_merkle_root() -> dict:
+    return ledger.get_merkle_root()
+
+
+@app.get("/api/v1/audit/merkle-proof/{event_id}")
+def get_ledger_merkle_proof(event_id: int) -> dict:
+    proof = ledger.get_merkle_proof(event_id)
+    if not proof.get("found"):
+        raise HTTPException(status_code=404, detail=f"Ledger event {event_id} not found.")
+    return proof
+
+
+@app.get("/api/v1/dpdp/consents")
+def get_dpdp_consents() -> dict:
+    return dpdp_store.get_consents()
+
+
+@app.post("/api/v1/dpdp/consents/update")
+def update_dpdp_consents(updates: dict[str, bool] = Body(...)) -> dict:
+    return dpdp_store.update_consents(updates)
+
+
+@app.post("/api/v1/dpdp/erase-optional")
+def erase_dpdp_optional_data() -> dict:
+    return dpdp_store.erase_optional_user_data()
+
+
+@app.post("/api/v1/wallet/panic-switch/{enabled}")
+def set_wallet_panic_switch(enabled: bool) -> dict:
+    return wallet_store.set_panic_switch(enabled)
+
+
+class TrustedContactRequest(BaseModel):
+    name: str = Field(min_length=1)
+    mobile: str = Field(min_length=10)
+    relationship: str = "Family Guardian"
+    cosign_threshold_inr: float = Field(default=10_000.0, ge=0.0)
+
+
+@app.post("/api/v1/wallet/trusted-contact")
+def set_wallet_trusted_contact(req: TrustedContactRequest) -> dict:
+    try:
+        return wallet_store.set_trusted_contact(
+            name=req.name,
+            mobile=req.mobile,
+            relationship=req.relationship,
+            cosign_threshold_inr=req.cosign_threshold_inr,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/wallet/cosign/pending")
+def get_wallet_pending_cosign() -> dict:
+    return wallet_store.get_pending_cosign()
+
+
+class CosignCreateRequest(BaseModel):
+    payee_name: str = Field(min_length=1)
+    amount_inr: float = Field(gt=0)
+    risk_reason: str = "High-risk pre-PIN transfer check"
+
+
+@app.post("/api/v1/wallet/cosign/request")
+def create_wallet_cosign_request(req: CosignCreateRequest) -> dict:
+    return wallet_store.create_pending_cosign(
+        payee_name=req.payee_name,
+        amount_inr=req.amount_inr,
+        risk_reason=req.risk_reason,
+    )
+
+
+class CosignResolveRequest(BaseModel):
+    request_id: str = Field(min_length=1)
+    decision: Literal["APPROVE", "REJECT"]
+
+
+@app.post("/api/v1/wallet/cosign/resolve")
+def resolve_wallet_cosign_request(req: CosignResolveRequest) -> dict:
+    try:
+        return wallet_store.resolve_pending_cosign(req.request_id, req.decision)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

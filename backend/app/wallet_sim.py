@@ -58,6 +58,26 @@ class DemoWalletStore:
         self.sms_inbox: list[dict[str, Any]] = []
         self.active_mandates: list[dict[str, Any]] = []
         self.saved_contacts = copy.deepcopy(DEFAULT_SAVED_CONTACTS)
+        self.owner_mobile = "9810000001"
+        self.trusted_contact: dict[str, Any] | None = None
+        self.pending_cosign: dict[str, Any] | None = None
+        self.panic_stop_switch_active: bool = False
+        self.merchant_credits: list[dict[str, Any]] = self._default_merchant_credits()
+
+    @staticmethod
+    def _default_merchant_credits() -> list[dict[str, Any]]:
+        return [
+            {
+                "utr": "70270102001",
+                "payer_name": "Ramesh Kumar",
+                "amount_inr": 499.0,
+                "txn_date": "2027-01-02",
+                "bank_code": "HDFC",
+                "channel": "UPI",
+                "sms_delivered": False,
+                "status": "SETTLED_CREDIT",
+            }
+        ]
 
     def _next_utr_locked(self) -> str:
         self._utr_seq += 1
@@ -91,6 +111,9 @@ class DemoWalletStore:
             "scam_value_prevented_inr": round(
                 sum(float(t.get("amount_saved_inr", 0.0)) for t in protected_events), 2
             ),
+            "panic_stop_switch_active": self.panic_stop_switch_active,
+            "trusted_contact": copy.deepcopy(self.trusted_contact),
+            "pending_cosign": copy.deepcopy(self.pending_cosign),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -123,6 +146,8 @@ class DemoWalletStore:
         norm_chan = channel.upper().strip()
 
         with self._lock:
+            if norm_dir == "DEBIT" and self.panic_stop_switch_active:
+                raise ValueError("Panic Stop-Switch is active: outward UPI debits are paused while inward credits remain allowed.")
             if norm_dir == "DEBIT" and amount_inr > self.balance_inr:
                 raise ValueError(f"Insufficient balance (Available: Rs.{self.balance_inr:.2f}).")
 
@@ -250,6 +275,109 @@ class DemoWalletStore:
                 )
             return self._snapshot_locked()
 
+    def set_panic_switch(self, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            self.panic_stop_switch_active = bool(enabled)
+            return self._snapshot_locked()
+
+    def set_trusted_contact(
+        self,
+        name: str,
+        mobile: str,
+        relationship: str = "Family Guardian",
+        cosign_threshold_inr: float = 10_000.0,
+    ) -> dict[str, Any]:
+        digits = "".join(ch for ch in mobile if ch.isdigit())
+        if len(digits) < 10:
+            raise ValueError("Trusted contact mobile number must have at least 10 digits.")
+        if digits[-10:] == self.owner_mobile[-10:]:
+            raise ValueError("Trusted contact mobile must differ from account owner mobile.")
+        with self._lock:
+            self.trusted_contact = {
+                "name": name.strip() or "Family Guardian",
+                "mobile": digits[-10:],
+                "relationship": relationship.strip() or "Family Guardian",
+                "cosign_threshold_inr": float(cosign_threshold_inr),
+            }
+            return self._snapshot_locked()
+
+    def create_pending_cosign(self, payee_name: str, amount_inr: float, risk_reason: str) -> dict[str, Any]:
+        with self._lock:
+            self._utr_seq += 1
+            req = {
+                "request_id": f"COSIGN_{self._utr_seq:04d}",
+                "payee_name": payee_name.strip() or "Unverified Receiver",
+                "amount_inr": round(float(amount_inr), 2),
+                "risk_reason": risk_reason,
+                "status": "PENDING",
+                "guardian_name": (self.trusted_contact or {}).get("name", "Family Guardian"),
+                "owner_balance_visible": False,
+                "guardian_liability": "ZERO_LIABILITY",
+            }
+            self.pending_cosign = req
+            return copy.deepcopy(req)
+
+    def get_pending_cosign(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "trusted_contact": copy.deepcopy(self.trusted_contact),
+                "pending": copy.deepcopy(self.pending_cosign),
+                "owner_balance_visible": False,
+                "guardian_liability": "ZERO_LIABILITY",
+            }
+
+    def resolve_pending_cosign(self, request_id: str, decision: str) -> dict[str, Any]:
+        norm = decision.upper().strip()
+        if norm not in ("APPROVE", "REJECT"):
+            raise ValueError("Co-sign decision must be 'APPROVE' or 'REJECT'.")
+        with self._lock:
+            if not self.pending_cosign or self.pending_cosign.get("request_id") != request_id:
+                raise ValueError("No matching pending co-sign request found.")
+            self.pending_cosign["status"] = "APPROVED" if norm == "APPROVE" else "REJECTED"
+            return copy.deepcopy(self.pending_cosign)
+
+    def verify_merchant_credit(
+        self,
+        utr: str,
+        claimed_amount_inr: float,
+        bank_code: str,
+        sim_date: date,
+        policy: HotReloadBankPolicy,
+        image_forensics: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        norm_utr = utr.strip().upper().removeprefix("UTR")
+        sms_silent, sms_reason = policy.is_sms_silent(bank_code, claimed_amount_inr, "CREDIT", "UPI", sim_date)
+        with self._lock:
+            match = next(
+                (c for c in self.merchant_credits if c["utr"].strip().upper().removeprefix("UTR") == norm_utr),
+                None,
+            )
+        tamper = bool(image_forensics and image_forensics.get("image_tamper_suspected"))
+        settled_ok = (
+            match is not None
+            and round(float(match["amount_inr"]), 2) == round(float(claimed_amount_inr), 2)
+        )
+        verified = settled_ok and not tamper
+        if tamper:
+            status = "FORGED_SCREENSHOT_BLOCKED"
+            soundbox_hi = f"Savdhan! Screenshot mein chhedchhad mili hai. Rs.{int(claimed_amount_inr)} accept na karein."
+        elif not settled_ok:
+            status = "UNSETTLED_OR_MISMATCH"
+            soundbox_hi = f"Savdhan! UTR {utr} abhi aapke bank mein settle nahi hua hai."
+        else:
+            status = "SETTLED_VERIFIED"
+            soundbox_hi = f"Paytm par {int(claimed_amount_inr)} rupaye prapt hue, UTR {match['utr']} pakka hai."
+
+        return {
+            "verified": verified,
+            "status": status,
+            "soundbox_audio_hi": soundbox_hi,
+            "sms_suppressed": sms_silent,
+            "sms_policy_note": sms_reason if sms_silent else "Bank credit SMS active.",
+            "matched_credit": copy.deepcopy(match),
+            "image_forensics": image_forensics,
+        }
+
     def reset(self, bank_code: str = "HDFC") -> dict[str, Any]:
         norm_bank = bank_code.upper().strip()
         with self._lock:
@@ -259,4 +387,7 @@ class DemoWalletStore:
             self.passbook = []
             self.sms_inbox = []
             self.active_mandates = []
+            self.pending_cosign = None
+            self.panic_stop_switch_active = False
+            self.merchant_credits = self._default_merchant_credits()
             return self._snapshot_locked()

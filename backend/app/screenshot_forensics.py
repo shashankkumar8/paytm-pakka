@@ -78,7 +78,7 @@ def generate_sample_receipt_png(amount_inr: int, utr: str, payee: str, forged: b
 
 
 def _mean_diff(diff_img: Image.Image) -> float:
-    data = list(diff_img.getdata())
+    data = list(diff_img.get_flattened_data()) if hasattr(diff_img, "get_flattened_data") else list(diff_img.getdata())
     if not data:
         return 0.0
     total = sum(r + g + b for r, g, b in data)
