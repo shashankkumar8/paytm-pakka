@@ -113,6 +113,28 @@ export async function postSafeExit(psp_handle: string, amount_inr: number) {
   return res.json();
 }
 
+export async function postRevokeMandate(
+  psp_handle: string,
+  payee_vpa: string,
+  mandate_max_amount_inr: number
+): Promise<{
+  revoked: boolean;
+  status: string;
+  message_hi: string;
+  sakshya_receipt: Record<string, unknown>;
+}> {
+  const res = await fetch("/api/v1/mandate/revoke", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ psp_handle, payee_vpa, mandate_max_amount_inr }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function postClaimPack(body: Record<string, unknown>) {
   const res = await fetch("/api/v1/claims/rbi-2027", {
     method: "POST",
@@ -188,7 +210,12 @@ export async function getMrmSnapshot() {
   return res.json();
 }
 
-export async function getHealth(): Promise<{ status: string; onnx_ready: boolean; policy_version: string }> {
+export async function getHealth(): Promise<{
+  status: string;
+  onnx_ready: boolean;
+  policy_version: string;
+  fail_open_events_count?: number;
+}> {
   const res = await fetch("/api/v1/health");
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);

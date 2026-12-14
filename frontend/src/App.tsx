@@ -12,6 +12,7 @@ export default function App() {
   const [publicKeyHex, setPublicKeyHex] = useState("");
   const [backendStatus, setBackendStatus] = useState<"checking" | "online" | "offline">("checking");
   const [policyVersion, setPolicyVersion] = useState("");
+  const [failOpenCount, setFailOpenCount] = useState(0);
   const [showHumanModal, setShowHumanModal] = useState(false);
 
   useEffect(() => {
@@ -22,6 +23,9 @@ export default function App() {
         if (!active) return;
         setBackendStatus(h.status === "ok" && h.onnx_ready ? "online" : "offline");
         setPolicyVersion(h.policy_version);
+        if (typeof h.fail_open_events_count === "number") {
+          setFailOpenCount(h.fail_open_events_count);
+        }
       } catch {
         if (active) setBackendStatus("offline");
       }
@@ -125,6 +129,7 @@ export default function App() {
             lastResponse={lastResponse}
             latestSignedPack={latestSignedPack}
             publicKeyHex={publicKeyHex}
+            failOpenEventsCount={failOpenCount}
           />
         )}
       </main>

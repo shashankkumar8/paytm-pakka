@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Activity, AlertOctagon, CheckCircle2, Cpu, Database, Lock, RefreshCw, ShieldAlert, ShieldCheck, Sliders } from "lucide-react";
+import { Activity, AlertOctagon, CheckCircle2, Cpu, Database, Lock, RefreshCw, ShieldAlert, ShieldCheck, Sliders, Upload } from "lucide-react";
 import {
   EvaluateResponse,
   getDriftDemo,
+  getHealth,
   getMrmSnapshot,
   getPolicy,
   getRedTeamMatrix,
@@ -22,14 +23,21 @@ interface Props {
   lastResponse: EvaluateResponse | null;
   latestSignedPack: Record<string, unknown> | null;
   publicKeyHex: string;
+  failOpenEventsCount?: number;
 }
 
 type OpsSection = "egress" | "mrm_bench" | "redteam" | "policy" | "crypto_audit";
 
-export const RiskOpsConsole: React.FC<Props> = ({ lastResponse, latestSignedPack, publicKeyHex }) => {
+export const RiskOpsConsole: React.FC<Props> = ({
+  lastResponse,
+  latestSignedPack,
+  publicKeyHex,
+  failOpenEventsCount = 0,
+}) => {
   const [section, setSection] = useState<OpsSection>("egress");
   const [killSwitch, setKillSwitch] = useState(false);
   const [breakerState, setBreakerState] = useState("CLOSED");
+  const [liveFailOpenCount, setLiveFailOpenCount] = useState(failOpenEventsCount);
   const [mrmData, setMrmData] = useState<Record<string, unknown> | null>(null);
   const [driftDemo, setDriftDemo] = useState<Record<string, unknown> | null>(null);
   const [benchRes, setBenchRes] = useState<Record<string, unknown> | null>(null);
@@ -48,11 +56,23 @@ export const RiskOpsConsole: React.FC<Props> = ({ lastResponse, latestSignedPack
   const [verifyRes, setVerifyRes] = useState<OfflineVerifyResult | null>(null);
 
   async function refreshAll() {
-    const [mrm, pol, aud] = await Promise.all([getMrmSnapshot(), getPolicy(), verifyAuditChain()]);
+    const [mrm, pol, aud, hlth] = await Promise.all([
+      getMrmSnapshot(),
+      getPolicy(),
+      verifyAuditChain(),
+      getHealth().catch(() => null),
+    ]);
     setMrmData(mrm);
     setPolicyData(pol);
     setAuditRes(aud);
+    if (hlth && typeof hlth.fail_open_events_count === "number") {
+      setLiveFailOpenCount(hlth.fail_open_events_count);
+    }
   }
+
+  useEffect(() => {
+    setLiveFailOpenCount(failOpenEventsCount);
+  }, [failOpenEventsCount]);
 
   useEffect(() => {
     refreshAll().catch(() => {});
@@ -130,7 +150,8 @@ export const RiskOpsConsole: React.FC<Props> = ({ lastResponse, latestSignedPack
             Ed25519 Public Key:{" "}
             <span className="font-mono font-semibold text-pakka-ink">
               {publicKeyHex ? `${publicKeyHex.slice(0, 28)}...` : "loading..."}
-            </span>
+            </span>{" "}
+            | <span className="font-mono">fail_open_events_count: <strong className="text-pakka-ink">{liveFailOpenCount}</strong></span>
           </p>
         </div>
 
@@ -425,13 +446,45 @@ export const RiskOpsConsole: React.FC<Props> = ({ lastResponse, latestSignedPack
       {section === "crypto_audit" && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <div className="space-y-3 rounded-lg border border-slate-200 p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
                 Offline Ed25519 Pack Verifier (Public Key Only)
               </span>
-              <button onClick={() => void handleGenerateDemoPack()} className="rounded-md bg-pakka-navy px-2.5 py-1.5 text-[11px] font-bold text-white">
-                Generate Signed Pack
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-pakka-navy hover:bg-slate-50">
+                  <Upload className="h-3.5 w-3.5" /> Upload Signed Pack JSON
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const txt = await file.text();
+                      setPackText(txt);
+                      setVerifyRes(await verifyEvidencePackOffline(txt, publicKeyHex || undefined));
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <button onClick={() => void handleGenerateDemoPack()} className="rounded-md bg-pakka-navy px-2.5 py-1.5 text-[11px] font-bold text-white">
+                  Generate Signed Pack
+                </button>
+              </div>
+            </div>
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={async (e) => {
+                e.preventDefault();
+                const file = e.dataTransfer.files?.[0];
+                if (!file) return;
+                const txt = await file.text();
+                setPackText(txt);
+                setVerifyRes(await verifyEvidencePackOffline(txt, publicKeyHex || undefined));
+              }}
+              className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-[11px] text-pakka-muted"
+            >
+              Drag and drop a downloaded <span className="font-mono">.json</span> claim pack here (or click <strong>Upload Signed Pack JSON</strong> above) to run offline Web Crypto Ed25519 verification.
             </div>
             <textarea
               rows={11}

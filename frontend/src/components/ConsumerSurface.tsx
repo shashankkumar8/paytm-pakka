@@ -1,7 +1,79 @@
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, FileCheck2, PhoneCall, ShieldAlert, ShieldCheck, Volume2 } from "lucide-react";
-import { EvaluateResponse, PaymentIntentPayload, postClaimPack, postEvaluate, postSafeExit } from "../api";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Download, FileCheck2, PhoneCall, ShieldAlert, ShieldCheck, Volume2 } from "lucide-react";
+import { EvaluateResponse, PaymentIntentPayload, postClaimPack, postEvaluate, postRevokeMandate, postSafeExit } from "../api";
 import { playPakkaChime, speakVernacular } from "../lib/audio";
+
+interface ClaimScenario {
+  id: string;
+  label: string;
+  summary: string;
+  clockNote: string;
+  incidents: Array<{ txn_id: string; utr: string; amount_inr: number; txn_date: string }>;
+  report_date: string;
+  recovery_before_comp_inr: number;
+  recovery_after_comp_inr: number;
+}
+
+const CLAIM_SCENARIOS: ClaimScenario[] = [
+  {
+    id: "ill1",
+    label: "Illustration 1 (Pre-Recovery Rs.15k)",
+    summary: "2x Rs.499 + 1x Rs.39,002 = Rs.40,000 | Pre-comp recovery: Rs.15,000",
+    clockNote: "Day 3 of 5 calendar days (On Time)",
+    incidents: [
+      { txn_id: "TXN_PROBE_1", utr: "UTR20270102A", amount_inr: 499, txn_date: "2027-01-02" },
+      { txn_id: "TXN_PROBE_2", utr: "UTR20270102B", amount_inr: 499, txn_date: "2027-01-02" },
+      { txn_id: "TXN_MAIN_3", utr: "UTR20270103C", amount_inr: 39002, txn_date: "2027-01-03" },
+    ],
+    report_date: "2027-01-05",
+    recovery_before_comp_inr: 15000,
+    recovery_after_comp_inr: 0,
+  },
+  {
+    id: "ill2",
+    label: "Illustration 2 (Full Post-Recovery Rs.40k)",
+    summary: "Rs.40,000 loss | Post-comp recovery: Rs.40,000",
+    clockNote: "Day 1 of 5 calendar days (On Time)",
+    incidents: [{ txn_id: "TXN_ILL2_1", utr: "UTR20270103I2", amount_inr: 40000, txn_date: "2027-01-03" }],
+    report_date: "2027-01-04",
+    recovery_before_comp_inr: 0,
+    recovery_after_comp_inr: 40000,
+  },
+  {
+    id: "ill3",
+    label: "Illustration 3 (Partial Post-Recovery Rs.15k)",
+    summary: "Rs.40,000 loss | Post-comp recovery: Rs.15,000",
+    clockNote: "Day 1 of 5 calendar days (On Time)",
+    incidents: [{ txn_id: "TXN_ILL3_1", utr: "UTR20270103I3", amount_inr: 40000, txn_date: "2027-01-03" }],
+    report_date: "2027-01-04",
+    recovery_before_comp_inr: 0,
+    recovery_after_comp_inr: 15000,
+  },
+  {
+    id: "cliff50k",
+    label: "Rs.50,001 Cap Cliff (Ineligible)",
+    summary: "2x Rs.499 + 1x Rs.49,003 = Rs.50,001 gross loss (Exceeds Rs.50,000 ceiling)",
+    clockNote: "Day 2 of 5 calendar days (Cap Exceeded)",
+    incidents: [
+      { txn_id: "TXN_CAP_1", utr: "UTRCAP1", amount_inr: 499, txn_date: "2027-01-02" },
+      { txn_id: "TXN_CAP_2", utr: "UTRCAP2", amount_inr: 499, txn_date: "2027-01-02" },
+      { txn_id: "TXN_CAP_3", utr: "UTRCAP3", amount_inr: 49003, txn_date: "2027-01-02" },
+    ],
+    report_date: "2027-01-04",
+    recovery_before_comp_inr: 0,
+    recovery_after_comp_inr: 0,
+  },
+  {
+    id: "day6",
+    label: "Day-6 Late Report (Ineligible)",
+    summary: "Rs.20,000 loss on Jan 1 reported Jan 7 (Day 6 misses 5-day clock)",
+    clockNote: "Day 6 of 5 calendar days (Window Missed)",
+    incidents: [{ txn_id: "TXN_LATE_1", utr: "UTRLATE1", amount_inr: 20000, txn_date: "2027-01-01" }],
+    report_date: "2027-01-07",
+    recovery_before_comp_inr: 0,
+    recovery_after_comp_inr: 0,
+  },
+];
 
 interface Props {
   simDate: string;
@@ -24,6 +96,9 @@ export const ConsumerSurface: React.FC<Props> = ({
 
   // Checkout state (zero engineering/ML telemetry displayed on this surface)
   const [bankCode, setBankCode] = useState<PaymentIntentPayload["bank_code"]>("HDFC");
+  const [channel, setChannel] = useState<PaymentIntentPayload["channel"]>("UPI");
+  const [direction, setDirection] = useState<PaymentIntentPayload["direction"]>("DEBIT");
+  const [showChannelOptions, setShowChannelOptions] = useState(false);
   const [payeeVpa, setPayeeVpa] = useState("merchant.kirana@okhdfcbank");
   const [amountInr, setAmountInr] = useState(499);
   const [isNewPayee, setIsNewPayee] = useState(true);
@@ -41,8 +116,10 @@ export const ConsumerSurface: React.FC<Props> = ({
   const [safeExitScreen, setSafeExitScreen] = useState<{ title: string; subtitle: string } | null>(null);
   const [voiceNote, setVoiceNote] = useState("");
   const [attractorNote, setAttractorNote] = useState("");
+  const [mandateRevokedMsg, setMandateRevokedMsg] = useState<string | null>(null);
 
   // User 5-day recovery assistant state
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string>("ill1");
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const [recoveryPack, setRecoveryPack] = useState<Record<string, unknown> | null>(null);
   const [consentShare, setConsentShare] = useState(false);
@@ -62,6 +139,7 @@ export const ConsumerSurface: React.FC<Props> = ({
     setError(null);
     setSafeExitScreen(null);
     setAttractorNote("");
+    setMandateRevokedMsg(null);
 
     const payload: PaymentIntentPayload = {
       idempotency_key: makeKey("upi"),
@@ -69,8 +147,8 @@ export const ConsumerSurface: React.FC<Props> = ({
       payee_vpa: payeeVpa,
       amount_inr: Number(amountInr),
       bank_code: bankCode,
-      direction: "DEBIT",
-      channel: "UPI",
+      direction,
+      channel,
       psp_handle: "@pthdfc",
       user_segment: "tier3",
       sim_date: simDate,
@@ -148,20 +226,18 @@ export const ConsumerSurface: React.FC<Props> = ({
     setSafeExitScreen({ title: res.screen_title, subtitle: res.subtitle_hi });
   }
 
+  const activeScenario = CLAIM_SCENARIOS.find((s) => s.id === selectedScenarioId) || CLAIM_SCENARIOS[0];
+
   async function generateUserRecoveryPack() {
     setRecoveryLoading(true);
     try {
       const pack = await postClaimPack({
         psp_handle: "@pthdfc",
         customer_type: "INDIVIDUAL",
-        incidents: [
-          { txn_id: "TXN_PROBE_1", utr: "UTR20270102A", amount_inr: 499, txn_date: "2027-01-02" },
-          { txn_id: "TXN_PROBE_2", utr: "UTR20270102B", amount_inr: 499, txn_date: "2027-01-02" },
-          { txn_id: "TXN_MAIN_3", utr: "UTR20270103C", amount_inr: 39002, txn_date: "2027-01-03" },
-        ],
-        report_date: "2027-01-05",
-        recovery_before_comp_inr: 15000,
-        recovery_after_comp_inr: 0,
+        incidents: activeScenario.incidents,
+        report_date: activeScenario.report_date,
+        recovery_before_comp_inr: activeScenario.recovery_before_comp_inr,
+        recovery_after_comp_inr: activeScenario.recovery_after_comp_inr,
         has_payment_protect_hdfc_ergo: true,
         user_consented_bank_share: consentShare,
       });
@@ -172,8 +248,31 @@ export const ConsumerSurface: React.FC<Props> = ({
     }
   }
 
+  function downloadSignedPackJson() {
+    if (!recoveryPack) return;
+    const blob = new Blob([JSON.stringify(recoveryPack, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `paytm_pakka_tri_rail_${activeScenario.id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleRevokeMandateNow() {
+    try {
+      const res = await postRevokeMandate("@pthdfc", payeeVpa, isAutoPay ? Number(mandateMax) : 0);
+      setMandateRevokedMsg(res.message_hi);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not revoke mandate right now.");
+    }
+  }
+
   const verdict = lastRes?.pakka_verdict;
   const bankRail = (recoveryPack?.separate_rail_statuses as Record<string, Record<string, unknown>> | undefined)?.rail_1_bank_complaint;
+  const ncrpRail = (recoveryPack?.separate_rail_statuses as Record<string, Record<string, unknown>> | undefined)?.rail_2_ncrp_1930;
+  const clawback = bankRail?.post_comp_recovery_apportionment as Record<string, unknown> | null | undefined;
+  const ineligibilityReasons = (bankRail?.ineligibility_reasons as string[] | undefined) || [];
 
   return (
     <div className="mx-auto max-w-xl">
@@ -397,6 +496,48 @@ export const ConsumerSurface: React.FC<Props> = ({
               </div>
             )}
 
+            {/* Collapsible Channel & Direction Options for Jan 2027 Policy Boundary Testing */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setShowChannelOptions((prev) => !prev)}
+                className="flex w-full items-center justify-between text-xs font-bold text-pakka-navy"
+              >
+                <span>Channel &amp; Direction Options ({channel} / {direction})</span>
+                {showChannelOptions ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+              {showChannelOptions && (
+                <div className="mt-2.5 grid grid-cols-2 gap-3 border-t border-slate-200 pt-2.5">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-pakka-muted">
+                      Channel
+                    </label>
+                    <select
+                      value={channel}
+                      onChange={(e) => setChannel(e.target.value as PaymentIntentPayload["channel"])}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold focus:border-pakka-cyan focus:outline-none"
+                    >
+                      <option value="UPI">UPI</option>
+                      <option value="CARD_IMPS">CARD_IMPS</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-pakka-muted">
+                      Direction
+                    </label>
+                    <select
+                      value={direction}
+                      onChange={(e) => setDirection(e.target.value as PaymentIntentPayload["direction"])}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold focus:border-pakka-cyan focus:outline-none"
+                    >
+                      <option value="DEBIT">DEBIT</option>
+                      <option value="CREDIT">CREDIT</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               disabled={loading}
               onClick={() => void evaluateCustom()}
@@ -527,8 +668,22 @@ export const ConsumerSurface: React.FC<Props> = ({
               )}
 
               {verdict.pre_debit_hinglish_skip_card && (
-                <div className="mb-3 rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-pakka-ink">
-                  <strong>AutoPay Reminder:</strong> {verdict.pre_debit_hinglish_skip_card.title_hi}
+                <div className="mb-3 rounded-lg border border-slate-200 bg-white p-3 text-xs text-pakka-ink">
+                  <div className="mb-2">
+                    <strong>AutoPay Reminder:</strong> {verdict.pre_debit_hinglish_skip_card.title_hi}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRevokeMandateNow()}
+                    className="rounded-md bg-pakka-navy px-3 py-1.5 text-xs font-bold text-white hover:bg-pakka-navyDark"
+                  >
+                    {verdict.pre_debit_hinglish_skip_card.cta}
+                  </button>
+                  {mandateRevokedMsg && (
+                    <div className="mt-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800">
+                      {mandateRevokedMsg}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -557,6 +712,12 @@ export const ConsumerSurface: React.FC<Props> = ({
                   <PhoneCall className="h-3.5 w-3.5" /> {verdict.human_assistance_handoff.label_hi}
                 </button>
               </div>
+
+              {verdict.risk_tier === "HIGH" && (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-medium text-pakka-muted">
+                  Optional Protection: Paytm Payment Protect by HDFC ERGO (from Rs.30/yr) - shown only after an alert.
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -571,10 +732,40 @@ export const ConsumerSurface: React.FC<Props> = ({
             </p>
           </div>
 
+          <div>
+            <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-pakka-muted">
+              Select RBI Statutory Edge Scenario
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {CLAIM_SCENARIOS.map((sc) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedScenarioId(sc.id);
+                    setRecoveryPack(null);
+                  }}
+                  className={`rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-bold transition ${
+                    selectedScenarioId === sc.id
+                      ? "border-pakka-navy bg-pakka-navy text-white"
+                      : "border-slate-300 bg-white text-pakka-ink hover:bg-slate-50"
+                  }`}
+                >
+                  {sc.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-pakka-ink">
-            <div><strong>Bundled UTRs (Jan 2 to Jan 3, 2027):</strong> 2x Rs.499 + 1x Rs.39,002 = <span className="font-mono font-bold">Rs.40,000</span></div>
-            <div><strong>Reporting Clock:</strong> Day 3 of 5 calendar days (On Time)</div>
-            <div><strong>Pre-Compensation Recovery:</strong> <span className="font-mono">Rs.15,000</span></div>
+            <div><strong>Selected Bundle:</strong> {activeScenario.summary}</div>
+            <div><strong>Reporting Clock:</strong> {activeScenario.clockNote}</div>
+            <div>
+              <strong>Recovery Context:</strong>{" "}
+              <span className="font-mono">
+                Pre Rs.{activeScenario.recovery_before_comp_inr} | Post Rs.{activeScenario.recovery_after_comp_inr}
+              </span>
+            </div>
           </div>
 
           <label className="flex items-center gap-2 text-xs font-medium text-pakka-ink">
@@ -599,24 +790,69 @@ export const ConsumerSurface: React.FC<Props> = ({
           )}
 
           {recoveryPack && bankRail && !recoveryLoading && (
-            <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-pakka-ink">
-              <div className="text-sm font-extrabold text-emerald-800">
-                Tri-Rail Evidence Pack Ready (Signed Offline-Verifiable Proof)
+            <div
+              className={`space-y-3 rounded-xl border p-4 text-xs text-pakka-ink ${
+                bankRail.small_value_scheme_eligible
+                  ? "border-emerald-200 bg-emerald-50"
+                  : "border-amber-200 bg-amber-50"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className={`text-sm font-extrabold ${
+                    bankRail.small_value_scheme_eligible ? "text-emerald-800" : "text-amber-900"
+                  }`}
+                >
+                  {bankRail.small_value_scheme_eligible
+                    ? "Tri-Rail Evidence Pack Ready (Small-Value Scheme Eligible)"
+                    : "Tri-Rail Evidence Pack Ready (Ineligible for Small-Value Scheme)"}
+                </div>
+                <button
+                  type="button"
+                  onClick={downloadSignedPackJson}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-pakka-navy hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Signed Pack (.json)
+                </button>
               </div>
+
+              {!bankRail.small_value_scheme_eligible && ineligibilityReasons.length > 0 && (
+                <div className="rounded-lg border border-red-200 bg-white p-2.5 text-pakka-red">
+                  <strong>Ineligibility Reasons:</strong>
+                  <ul className="mt-1 list-disc pl-4 font-semibold">
+                    {ineligibilityReasons.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-2">
                 <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-                  <strong>Track 1 - Sponsor Bank (@pthdfc):</strong> Estimated eligible estimate{" "}
-                  <span className="font-mono font-bold">Rs.{String(bankRail.estimated_small_value_comp_inr)}</span> (45-day resolution SLA). Final decision rests with your bank.
+                  <strong>Track 1 - Sponsor Bank (@pthdfc):</strong> Estimated small-value payout{" "}
+                  <span className="font-mono font-bold">Rs.{String(bankRail.estimated_small_value_comp_inr)}</span>{" "}
+                  (45-day resolution SLA). Final decision rests with your bank.
                 </div>
+                {clawback && (
+                  <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                    <strong>Post-Compensation Recovery Apportionment:</strong> Revised Net Loss{" "}
+                    <span className="font-mono font-bold">Rs.{String(clawback.revised_net_loss_inr)}</span> | Additional to Customer{" "}
+                    <span className="font-mono font-bold">Rs.{String(clawback.additional_to_customer_inr)}</span> | Refund Split (RBI / Sender / Beneficiary):{" "}
+                    <span className="font-mono">
+                      Rs.{String(clawback.refund_to_rbi_inr)} / Rs.{String(clawback.refund_to_sender_bank_inr)} / Rs.{String(clawback.refund_to_beneficiary_bank_inr)}
+                    </span>
+                  </div>
+                )}
                 <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-                  <strong>Track 2 - 1930 / NCRP Portal:</strong> 3 UTRs pre-filled for helpline 1930 / cybercrime.gov.in.
+                  <strong>Track 2 - 1930 / NCRP Portal:</strong>{" "}
+                  {String((ncrpRail?.bundled_utrs as unknown[] | undefined)?.length ?? 0)} UTR(s) pre-filled for helpline 1930 / cybercrime.gov.in.
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-white p-2.5">
                   <strong>Track 3 - Paytm Payment Protect (HDFC ERGO):</strong> Separate insurer review packet prepared.
                 </div>
               </div>
               <div className="text-[11px] text-pakka-muted">
-                Switch to the <strong>Risk Ops Console</strong> tab to inspect and tamper-test the Ed25519 signature via Web Crypto API.
+                Switch to the <strong>Risk Ops Console</strong> tab to upload or tamper-test the Ed25519 signature via Web Crypto API.
               </div>
             </div>
           )}
