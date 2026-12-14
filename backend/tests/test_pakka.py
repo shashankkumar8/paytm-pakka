@@ -765,3 +765,220 @@ def test_35_hot_gate_p95_stays_under_15ms_with_all_engines_active() -> None:
     latencies.sort()
     p95 = latencies[int(0.95 * (len(latencies) - 1))]
     assert p95 < 15.0
+
+
+def test_36_real_qr_png_generation_endpoints() -> None:
+    for preset in ("safe_kirana", "gallery_refund_spoof", "hidden_autopay_mandate"):
+        res = client.get(f"/api/v1/upi/sample-qr/{preset}")
+        assert res.status_code == 200
+        assert res.headers["content-type"].startswith("image/png")
+        assert res.content.startswith(b"\x89PNG")
+        assert len(res.content) > 500
+
+
+def test_37_merchant_screenshot_ela_and_metadata_forensics() -> None:
+    gen_png = client.get("/api/v1/merchant/sample-receipt/genuine")
+    forged_png = client.get("/api/v1/merchant/sample-receipt/forged")
+    assert gen_png.status_code == 200 and gen_png.content.startswith(b"\x89PNG")
+    assert forged_png.status_code == 200 and forged_png.content.startswith(b"\x89PNG")
+
+    ok_res = client.post(
+        "/api/v1/merchant/verify-screenshot",
+        data={"utr": "70270102001", "claimed_amount_inr": "499", "bank_code": "HDFC", "sim_date": "2027-01-02"},
+        files={"file": ("genuine.png", gen_png.content, "image/png")},
+    )
+    assert ok_res.status_code == 200
+    ok_body = ok_res.json()
+    assert ok_body["verified"] is True
+    assert ok_body["status"] == "SETTLED_VERIFIED"
+    assert ok_body["sms_suppressed"] is True
+    assert ok_body["image_forensics"]["image_tamper_suspected"] is False
+
+    bad_res = client.post(
+        "/api/v1/merchant/verify-screenshot",
+        data={"utr": "70270102001", "claimed_amount_inr": "499", "bank_code": "HDFC", "sim_date": "2027-01-02"},
+        files={"file": ("forged.png", forged_png.content, "image/png")},
+    )
+    assert bad_res.status_code == 200
+    bad_body = bad_res.json()
+    assert bad_body["verified"] is False
+    assert bad_body["status"] == "FORGED_SCREENSHOT_BLOCKED"
+    assert bad_body["image_forensics"]["image_tamper_suspected"] is True
+    assert "METADATA_EDITOR_TAG" in bad_body["image_forensics"]["forensic_flags"]
+
+
+def test_38_treeshap_plain_hindi_reasons_and_sum() -> None:
+    res = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "hindi-shap-38",
+            "sender_id": "u_hindi_38",
+            "payee_vpa": "safe.rbi.verify@ybl",
+            "amount_inr": 32000.0,
+            "qr_from_gallery": True,
+            "app_switch_blur_count": 3,
+            "vpa_pasted_flag": True,
+            "is_new_payee": True,
+            "benchmark_mode": False,
+        },
+    ).json()["pakka_verdict"]
+    exp = res["local_explanation"]
+    assert exp is not None
+    assert abs((exp["base_log_odds"] + exp["all_contribs_sum"]) - exp["raw_margin"]) < 1e-3
+    assert len(exp["plain_hindi_reasons"]) >= 1
+    assert all(isinstance(s, str) and len(s) > 10 for s in exp["plain_hindi_reasons"])
+
+
+def test_39_merkle_tree_inclusion_proof_and_tamper_rejection() -> None:
+    client.post("/api/v1/safe-exit", json={"psp_handle": "@pthdfc", "amount_inr": 999})
+    client.post("/api/v1/safe-exit", json={"psp_handle": "@ptsbi", "amount_inr": 1999})
+    root_res = client.get("/api/v1/audit/merkle-root")
+    assert root_res.status_code == 200
+    root_body = root_res.json()
+    assert root_body["leaf_count"] >= 2
+    assert root_body["latest_event_id"] is not None
+
+    target_id = root_body["latest_event_id"]
+    proof_res = client.get(f"/api/v1/audit/merkle-proof/{target_id}")
+    assert proof_res.status_code == 200
+    p = proof_res.json()
+    assert p["found"] is True
+
+    valid = SakshyaLedger.verify_merkle_proof(p["leaf_hash"], p["proof_path"], p["merkle_root"])
+    assert valid["valid"] is True
+
+    tampered_leaf = "0" * 64
+    invalid = SakshyaLedger.verify_merkle_proof(tampered_leaf, p["proof_path"], p["merkle_root"])
+    assert invalid["valid"] is False
+
+
+def test_40_bsa_section_63_and_rbi_annex_ii_1_binary_pdf_download() -> None:
+    payload = {
+        "psp_handle": "@pthdfc",
+        "customer_type": "INDIVIDUAL",
+        "incidents": [{"txn_id": "T_PDF_1", "utr": "UTR_PDF_001", "amount_inr": 25_000, "txn_date": "2027-01-02"}],
+        "report_date": "2027-01-04",
+        "ncrp_ack_no": "NCRP-2027-99102",
+    }
+    dossier_res = client.post("/api/v1/claims/legal-dossier", json=payload)
+    assert dossier_res.status_code == 200
+    d = dossier_res.json()
+    assert "rbi_annex_ii_1" in d and "bsa_section_63_4" in d
+    assert d["bsa_section_63_4"]["part_b_tpap_certification"]["ed25519_signature_hex"]
+
+    pdf_res = client.post("/api/v1/claims/legal-dossier.pdf", json=payload)
+    assert pdf_res.status_code == 200
+    assert pdf_res.headers["content-type"].startswith("application/pdf")
+    assert pdf_res.content.startswith(b"%PDF")
+    assert len(pdf_res.content) > 1500
+
+
+def test_41_dpdp_consent_withdrawal_and_statutory_retention_split() -> None:
+    initial = client.get("/api/v1/dpdp/consents").json()
+    assert "consents" in initial
+    upd = client.post("/api/v1/dpdp/consents/update", json={"scam_advisory_bank_export": True}).json()
+    assert upd["consents"]["scam_advisory_bank_export"] is True
+
+    erased = client.post("/api/v1/dpdp/erase-optional").json()
+    assert erased["erased"] is True
+    assert erased["ephemeral_ram_signals"] == "0 bytes persisted"
+    assert erased["optional_advisory_logs"] == "ERASED"
+    assert erased["rbi_statutory_audit_hashes"] == "RETAINED_PSEUDONYMIZED_UNDER_DPDP_SEC_8_7"
+
+
+def test_42_pakka_parivar_distinct_mobile_and_zero_balance_cosign_reject() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    same_num = client.post(
+        "/api/v1/wallet/trusted-contact",
+        json={"name": "Self", "mobile": "9810000001", "relationship": "Self"},
+    )
+    assert same_num.status_code == 400
+
+    ok_tc = client.post(
+        "/api/v1/wallet/trusted-contact",
+        json={"name": "Meera Sharma", "mobile": "9811122233", "relationship": "Spouse"},
+    )
+    assert ok_tc.status_code == 200
+
+    created = client.post(
+        "/api/v1/wallet/cosign/request",
+        json={"payee_name": "Unknown KYC Desk", "amount_inr": 35000.0, "risk_reason": "COERCION_MULE_RING"},
+    ).json()
+    pending = client.get("/api/v1/wallet/cosign/pending").json()
+    assert pending["owner_balance_visible"] is False
+    assert pending["guardian_liability"] == "ZERO_LIABILITY"
+    assert "balance_inr" not in json.dumps(pending)
+
+    resolved = client.post(
+        "/api/v1/wallet/cosign/resolve",
+        json={"request_id": created["request_id"], "decision": "REJECT"},
+    ).json()
+    assert resolved["status"] == "REJECTED"
+
+
+def test_43_client_side_panic_switch_blocks_debits_allows_credits() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    sw = client.post("/api/v1/wallet/panic-switch/true")
+    assert sw.status_code == 200
+    assert sw.json()["panic_stop_switch_active"] is True
+
+    debit_res = client.post(
+        "/api/v1/wallet/execute-payment",
+        json={
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "payee_name": "Kirana",
+            "payee_vpa": "kirana@okhdfcbank",
+            "amount_inr": 250.0,
+            "pin": "123456",
+        },
+    )
+    assert debit_res.status_code == 400
+
+    credit_res = client.post(
+        "/api/v1/wallet/execute-payment",
+        json={
+            "bank_code": "HDFC",
+            "direction": "CREDIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "payee_name": "Refund Credit",
+            "payee_vpa": "salary@okaxis",
+            "amount_inr": 500.0,
+            "pin": "123456",
+        },
+    )
+    assert credit_res.status_code == 200
+    assert credit_res.json()["receipt"]["status"] == "CREDITED"
+    client.post("/api/v1/wallet/panic-switch/false")
+
+
+def test_44_raai_model_card_and_wrapper_arena() -> None:
+    card = client.get("/api/v1/ops/raai-model-card").json()
+    assert "calibration_metrics" in card
+    assert verify_signed_evidence_pack(card)["status"] == "PACK_VERIFIED"
+
+    arena = client.get("/api/v1/ops/wrapper-arena").json()
+    assert arena["naive_llm_wrapper"]["verdict"] == "FALSE_SAFE"
+    assert arena["paytm_pakka"]["action"] == "COGNITIVE_PAUSE_15S"
+    assert arena["paytm_pakka"]["egress_pii_verified_clean"] is True
+
+
+def test_45_live_sse_upi_stream_and_post_suite_reset() -> None:
+    audit_before = client.get("/api/v1/audit/verify").json()["total_records"]
+    with client.stream("GET", "/api/v1/ops/live-stream?attack_wave=true&count=12") as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        frames = [line for line in resp.iter_lines() if line.startswith("data: ")]
+    assert len(frames) == 12
+    last_frame = json.loads(frames[-1].removeprefix("data: "))
+    assert "page_hinkley_stat" in last_frame and "alpha_t" in last_frame
+
+    audit_after = client.get("/api/v1/audit/verify").json()["total_records"]
+    assert audit_after == audit_before
+
+    w = client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"}).json()
+    assert w["balance_inr"] == 62450.0
+    assert client.get("/api/v1/health").json()["status"] == "ok"
