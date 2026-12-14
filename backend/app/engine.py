@@ -245,6 +245,28 @@ class PakkaEngine:
         with self._state_lock:
             self.mule_graph.add_edge(sender_id, payee_vpa, ts=time.time(), amount=amount_inr, is_collect=is_collect)
 
+    def record_small_debit(self, sender_id: str, amount_inr: float, is_new_payee: bool) -> int:
+        """Records a settled <=Rs.500 new-payee debit into the 15-minute rolling silent-drain detector."""
+        if amount_inr > 500 or not is_new_payee:
+            return 0
+        now_ts = time.time()
+        with self._state_lock:
+            window = self.recent_small_txns[sender_id]
+            while window and now_ts - window[0] > 900:
+                window.popleft()
+            window.append(now_ts)
+            return len(window)
+
+    def reset_transient_state(self, sender_id: str | None = None) -> None:
+        """Clears rolling small-txn windows and 60s semantic dedup state for clean demo resets."""
+        with self._state_lock:
+            if sender_id:
+                self.recent_small_txns.pop(sender_id, None)
+                self.semantic_dedup = {k: v for k, v in self.semantic_dedup.items() if k[0] != sender_id}
+            else:
+                self.recent_small_txns.clear()
+                self.semantic_dedup.clear()
+
     def _compute_proto_similarities(self, payee_vpa: str, is_new_payee: bool) -> list[float]:
         with self._state_lock:
             if payee_vpa not in self.mule_graph:

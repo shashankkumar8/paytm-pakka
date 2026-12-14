@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from datetime import date
 import hashlib
 import os
 import random
 import threading
 import time
+from typing import Literal
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -22,6 +24,7 @@ from app.resilience import (
     sign_evidence_pack,
     verify_signed_evidence_pack,
 )
+from app.wallet_sim import DemoWalletStore
 
 ALLOWED_ORIGINS = os.getenv(
     "PAKKA_ALLOWED_ORIGINS",
@@ -43,6 +46,7 @@ breaker = System2CircuitBreaker(failure_threshold=3, recovery_timeout_sec=20.0)
 replay_cache = IdempotentReplayCache(max_items=10_000, ttl_sec=300.0)
 ledger = SakshyaLedger()
 engine = PakkaEngine(policy=policy, breaker=breaker)
+wallet_store = DemoWalletStore()
 
 _fail_open_lock = threading.Lock()
 fail_open_events_count = 0
@@ -154,11 +158,6 @@ def evaluate_payment(
     return result
 
 
-class SafeExitRequest(BaseModel):
-    psp_handle: str = "@pthdfc"
-    amount_inr: float = Field(gt=0)
-
-
 class MandateRevokeRequest(BaseModel):
     psp_handle: str = "@pthdfc"
     payee_vpa: str = Field(min_length=1)
@@ -176,12 +175,24 @@ def revoke_autopay_mandate(req: MandateRevokeRequest) -> dict:
             "mandate_max_amount_inr": req.mandate_max_amount_inr,
         },
     )
+    wallet_store.revoke_mandate_in_wallet(req.payee_vpa, req.mandate_max_amount_inr)
     return {
         "revoked": True,
         "status": "MANDATE_REVOKED_PRE_DEBIT",
         "message_hi": "AutoPay mandate rok diya gaya hai. Agla recurring debit nahi katega.",
         "sakshya_receipt": receipt,
     }
+
+
+class SafeExitRequest(BaseModel):
+    psp_handle: str = "@pthdfc"
+    amount_inr: float = Field(gt=0)
+    payee_name: str = ""
+    payee_vpa: str = "intercepted@upi"
+    sim_date: date | None = None
+    action_taken: str = "USER_INITIATED_SAFE_EXIT_PAUSE"
+    reason_codes: list[str] = Field(default_factory=list)
+    record_in_wallet: bool = False
 
 
 @app.post("/api/v1/safe-exit")
@@ -191,12 +202,151 @@ def trigger_safe_exit(req: SafeExitRequest) -> dict:
         psp_handle=req.psp_handle,
         payload={"amount_inr": req.amount_inr, "client_side_cool_off": True},
     )
+    wallet = None
+    if req.record_in_wallet:
+        recorded = wallet_store.record_intercepted_event(
+            payee_name=req.payee_name,
+            payee_vpa=req.payee_vpa,
+            amount_inr=req.amount_inr,
+            sim_date=req.sim_date or date(2027, 1, 2),
+            action_taken=req.action_taken,
+            reason_codes=req.reason_codes,
+        )
+        wallet = recorded["wallet"]
     return {
         "screen_title": "Safe-Exit Pause Active",
         "subtitle_hi": "Local UPI PIN entry roka gaya hai. Aapke paise surakshit hain. Call kaat kar shaanti se verify karein.",
         "npci_switch_touched": False,
         "sakshya_receipt": receipt,
+        "wallet": wallet,
     }
+
+
+class WalletExecutePaymentRequest(BaseModel):
+    sender_id: str = "consumer_demo_01"
+    bank_code: Literal["HDFC", "ICICI", "CANARA", "SBI", "AXIS", "YES"] = "HDFC"
+    direction: Literal["DEBIT", "CREDIT"] = "DEBIT"
+    channel: Literal["UPI", "CARD_IMPS"] = "UPI"
+    sim_date: date = date(2027, 1, 2)
+    payee_name: str = ""
+    payee_vpa: str = Field(min_length=1)
+    amount_inr: float = Field(gt=0)
+    is_new_payee: bool = True
+    is_autopay_mandate: bool = False
+    mandate_max_amount_inr: float = Field(default=0.0, ge=0.0)
+    remark: str = ""
+    pin: str = "123456"
+
+
+class SimulateProbesRequest(BaseModel):
+    sender_id: str = "consumer_demo_01"
+    bank_code: Literal["HDFC", "ICICI", "CANARA", "SBI", "AXIS", "YES"] = "HDFC"
+    channel: Literal["UPI", "CARD_IMPS"] = "UPI"
+    sim_date: date = date(2027, 1, 2)
+    probe_amount_inr: float = Field(default=499.0, gt=0, le=500.0)
+
+
+class WalletResetRequest(BaseModel):
+    bank_code: Literal["HDFC", "ICICI", "CANARA", "SBI", "AXIS", "YES"] = "HDFC"
+    sender_id: str | None = None
+
+
+@app.get("/api/v1/wallet/state")
+def get_wallet_state() -> dict:
+    return wallet_store.snapshot()
+
+
+@app.post("/api/v1/wallet/execute-payment")
+def execute_wallet_payment(req: WalletExecutePaymentRequest, bg: BackgroundTasks) -> dict:
+    try:
+        settled = wallet_store.execute_upi_payment(
+            policy=policy,
+            bank_code=req.bank_code,
+            direction=req.direction,
+            channel=req.channel,
+            sim_date=req.sim_date,
+            payee_name=req.payee_name,
+            payee_vpa=req.payee_vpa,
+            amount_inr=req.amount_inr,
+            is_autopay_mandate=req.is_autopay_mandate,
+            mandate_max_amount_inr=req.mandate_max_amount_inr,
+            is_new_payee=req.is_new_payee,
+            remark=req.remark,
+            pin=req.pin,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    receipt = settled["receipt"]
+    wallet = settled["wallet"]
+    if req.direction == "DEBIT":
+        engine.record_small_debit(req.sender_id, req.amount_inr, req.is_new_payee)
+    payee_hash = hashlib.sha256(req.payee_vpa.strip().lower().encode("utf-8")).hexdigest()[:16]
+    bg.add_task(
+        ledger.append_event,
+        "UPI_PAYMENT_SETTLED",
+        wallet["psp_handle"],
+        {
+            "payee_hash": payee_hash,
+            "utr": receipt["utr"],
+            "amount_inr": receipt["amount_inr"],
+            "sms_delivered": receipt["sms_delivered"],
+        },
+    )
+    bg.add_task(engine.update_warm_graph, req.sender_id, req.payee_vpa, req.amount_inr, False)
+    return {"status": "SETTLED", "receipt": receipt, "wallet": wallet}
+
+
+@app.post("/api/v1/wallet/simulate-silent-probes")
+def simulate_silent_probes(req: SimulateProbesRequest, bg: BackgroundTasks) -> dict:
+    receipts = []
+    wallet = None
+    probe_targets = [
+        ("Quick Topup Agent 1", "micro.probe1@okaxis"),
+        ("Quick Topup Agent 2", "micro.probe2@okaxis"),
+    ]
+    for pname, pvpa in probe_targets:
+        try:
+            settled = wallet_store.execute_upi_payment(
+                policy=policy,
+                bank_code=req.bank_code,
+                direction="DEBIT",
+                channel=req.channel,
+                sim_date=req.sim_date,
+                payee_name=pname,
+                payee_vpa=pvpa,
+                amount_inr=req.probe_amount_inr,
+                is_autopay_mandate=False,
+                mandate_max_amount_inr=0.0,
+                is_new_payee=True,
+                remark="background probe",
+                pin="123456",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        receipt = settled["receipt"]
+        wallet = settled["wallet"]
+        receipts.append(receipt)
+        engine.record_small_debit(req.sender_id, req.probe_amount_inr, True)
+        payee_hash = hashlib.sha256(pvpa.encode("utf-8")).hexdigest()[:16]
+        bg.add_task(
+            ledger.append_event,
+            "UPI_PAYMENT_SETTLED",
+            wallet["psp_handle"],
+            {
+                "payee_hash": payee_hash,
+                "utr": receipt["utr"],
+                "amount_inr": receipt["amount_inr"],
+                "sms_delivered": receipt["sms_delivered"],
+            },
+        )
+    return {"probes_executed": len(receipts), "receipts": receipts, "wallet": wallet}
+
+
+@app.post("/api/v1/wallet/reset")
+def reset_wallet(req: WalletResetRequest = WalletResetRequest()) -> dict:
+    engine.reset_transient_state(sender_id=req.sender_id)
+    return wallet_store.reset(bank_code=req.bank_code)
 
 
 class BankPolicyUpdate(BaseModel):

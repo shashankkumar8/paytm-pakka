@@ -104,11 +104,153 @@ export async function postEvaluate(payload: PaymentIntentPayload): Promise<Evalu
   return { ...data, replayed: res.headers.get("X-Idempotent-Replay") === "true" };
 }
 
-export async function postSafeExit(psp_handle: string, amount_inr: number) {
+export interface SavedContact {
+  name: string;
+  vpa: string;
+  is_new_payee: boolean;
+  is_verified_essential_mcc: boolean;
+  default_amount_inr: number;
+  tag: string;
+}
+
+export interface WalletTxn {
+  txn_id: string;
+  utr: string;
+  payee_name: string;
+  payee_vpa: string;
+  amount_inr: number;
+  amount_saved_inr?: number;
+  txn_date: string;
+  bank_code: string;
+  direction: string;
+  channel: string;
+  status: "DEBITED" | "CREDITED" | "PROTECTED_ZERO_LOSS";
+  sms_delivered: boolean;
+  sms_suppression_reason: string;
+  is_new_payee?: boolean;
+  action_taken?: string;
+  reason_codes?: string[];
+}
+
+export interface WalletSms {
+  sms_id: string;
+  sender: string;
+  date: string;
+  utr: string;
+  amount_inr: number;
+  body: string;
+}
+
+export interface WalletMandate {
+  mandate_id: string;
+  payee_name: string;
+  payee_vpa: string;
+  initial_amount_inr: number;
+  max_recurring_inr: number;
+  frequency: string;
+  status: "ACTIVE" | "REVOKED";
+  created_date: string;
+}
+
+export interface WalletState {
+  account_label: string;
+  bank_code: "HDFC" | "ICICI" | "CANARA" | "SBI" | "AXIS" | "YES";
+  psp_handle: "@ptsbi" | "@pthdfc" | "@ptaxis" | "@ptyes";
+  balance_inr: number;
+  saved_contacts: SavedContact[];
+  passbook: WalletTxn[];
+  sms_inbox: WalletSms[];
+  active_mandates: WalletMandate[];
+  silent_window_summary: {
+    silent_debit_count: number;
+    silent_debit_total_inr: number;
+    last_reason: string;
+  };
+  scam_value_prevented_inr: number;
+}
+
+export async function getWalletState(): Promise<WalletState> {
+  const res = await fetch("/api/v1/wallet/state");
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postExecuteWalletPayment(body: {
+  sender_id?: string;
+  bank_code: string;
+  direction: string;
+  channel: string;
+  sim_date: string;
+  payee_name: string;
+  payee_vpa: string;
+  amount_inr: number;
+  is_new_payee: boolean;
+  is_autopay_mandate?: boolean;
+  mandate_max_amount_inr?: number;
+  remark?: string;
+  pin: string;
+}): Promise<{ status: string; receipt: WalletTxn; wallet: WalletState }> {
+  const res = await fetch("/api/v1/wallet/execute-payment", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postSimulateSilentProbes(body: {
+  sender_id?: string;
+  bank_code: string;
+  channel?: string;
+  sim_date: string;
+  probe_amount_inr?: number;
+}): Promise<{ probes_executed: number; receipts: WalletTxn[]; wallet: WalletState }> {
+  const res = await fetch("/api/v1/wallet/simulate-silent-probes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postResetWallet(bank_code = "HDFC", sender_id = "consumer_demo_01"): Promise<WalletState> {
+  const res = await fetch("/api/v1/wallet/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bank_code, sender_id }),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postSafeExit(
+  psp_handle: string,
+  amount_inr: number,
+  extra?: {
+    payee_name?: string;
+    payee_vpa?: string;
+    sim_date?: string;
+    action_taken?: string;
+    reason_codes?: string[];
+    record_in_wallet?: boolean;
+  }
+) {
   const res = await fetch("/api/v1/safe-exit", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ psp_handle, amount_inr }),
+    body: JSON.stringify({ psp_handle, amount_inr, ...extra }),
   });
   return res.json();
 }

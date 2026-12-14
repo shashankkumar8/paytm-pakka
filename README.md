@@ -7,7 +7,7 @@
 ![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-LightGBM%20Quantized-005CED?style=flat-square)
 ![React 18](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=002E6E)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
-![Pytest 24 Adversarial Passed](https://img.shields.io/badge/Pytest-24%20Adversarial%20Passed-16A34A?style=flat-square&logo=pytest&logoColor=white)
+![Pytest 27 Adversarial Passed](https://img.shields.io/badge/Pytest-27%20Adversarial%20Passed-16A34A?style=flat-square&logo=pytest&logoColor=white)
 ![Ed25519 + SHA-256 WAL](https://img.shields.io/badge/Integrity-Ed25519%20%2B%20SHA--256%20WAL-0F172A?style=flat-square)
 ![Paytm Light #00BAF2](https://img.shields.io/badge/Theme-Paytm%20Light%20%2300BAF2-00BAF2?style=flat-square&logoColor=white)
 
@@ -22,8 +22,8 @@ Paytm Pakka is a fail-open, three-stage pre-PIN UPI trust layer and 5-calendar-d
 | Surface / Endpoint | Local URL | Purpose | Verification Source |
 | :--- | :--- | :--- | :--- |
 | Consumer & Risk Ops UI | `http://localhost:5173` | Two-surface React + Tailwind v3 prototype UI | `npm run build` (`tsc && vite build`) |
-| FastAPI Prototype Server | `http://127.0.0.1:8000` | Pre-PIN Hot Gate, RBI 2027 calculator, WAL ledger | `pytest -v` (`24 passed`) |
-| Interactive OpenAPI Docs | `http://127.0.0.1:8000/docs` | Swagger UI for all 20 REST endpoints | FastAPI OpenAPI schema |
+| FastAPI Prototype Server | `http://127.0.0.1:8000` | Pre-PIN Hot Gate, stateful wallet/SMS sim, RBI 2027 calculator, WAL ledger | `pytest -v` (`27 passed`) |
+| Interactive OpenAPI Docs | `http://127.0.0.1:8000/docs` | Swagger UI for all 24 REST endpoints | FastAPI OpenAPI schema |
 | Health & Readiness Probe | `http://127.0.0.1:8000/api/v1/health` | Verifies ONNX load, live policy version, and fail-open count | Frontend 10s health poller |
 
 ---
@@ -90,7 +90,7 @@ All model metrics below were produced by running `python scripts\train_export_on
 | Batch ONNX Inference Avg Latency | `0.0015 ms` / txn | `< 15 ms` p95 end-to-end Hot Gate | `train_export_onnx.py` + `test_09` |
 | 10-Bin Training-Quantile PSI Baseline | `0.0988` to `0.10185` per bin | Balanced `~0.10` across all 10 quantile bins | `train_export_onnx.py` + `test_15` |
 | ONNX Numerical Parity vs. LightGBM | Exact match (`rtol=1e-4, atol=1e-5`) | Zero conversion drift | `train_export_onnx.py` |
-| Adversarial Pytest Suite | `24 passed, 1 warning in 5.57s` | 24/24 green (RBI math, fail-open, revoke, WAL, Ed25519, PSI) | `pytest -v` (`test_01` - `test_24`) |
+| Adversarial Pytest Suite | `27 passed, 1 warning in 4.84s` | 27/27 green (RBI math, wallet/SMS sim, fail-open, revoke, WAL, Ed25519, PSI) | `pytest -v` (`test_01` - `test_27`) |
 | Frontend TypeScript + Vite Build | Exit code `0` | Zero TypeScript, Vite, or Tailwind v3 errors | `npm run build` |
 
 ---
@@ -101,7 +101,7 @@ The frontend (`frontend/src/App.tsx`) enforces a clean role separation between e
 
 | Surface | Component | Responsibility & Boundaries |
 | :--- | :--- | :--- |
-| **Consumer / Merchant** | `frontend/src/components/ConsumerSurface.tsx` | Checkout simulator (`@pthdfc` TPAP), Jan 1 vs. Jan 7 date simulation (`2026-12-19`, `2027-01-02`, `2027-01-07`), collapsible Channel/Direction options, Silent-Drain & AutoPay dark-pattern simulation with 1-tap `Mandate Revoke`, Hospital Calm Blue emergency override, Safe-Exit Pause cool-off (`POST /api/v1/safe-exit`), 24x7 Human Escalation modal, Web Audio + Hindi voice alerts, and 5-scenario 5-Day Multi-UTR Tri-Rail Recovery Pack builder with `.json` download. Displays **zero** ML probabilities, PSI charts, or JSON internals. |
+| **Consumer / Merchant** | `frontend/src/components/ConsumerSurface.tsx` | Two-column stateful UPI Wallet (`HDFC Savings ..4821` + bank switcher, 4 native app tabs, interactive 6-digit UPI PIN pad, Phone SMS Inbox with silent-window banner, Active AutoPay Mandates, Passbook with selectable debited UTRs, and 5-scenario RBI 2027 Tri-Rail Claim Pack with `.json` download). Tracks RAM-only cadence/paste/focus signals and attaches directly to `/api/v1/evaluate` before PIN entry. Displays **zero** ML probabilities, PSI charts, or JSON internals. |
 | **Risk Ops Console** | `frontend/src/components/RiskOpsConsole.tsx` | 5 internal governance tabs: (1) **Zero-PII Egress & Kill-Switch** (inspect `OutboundLLMPayload`, monitor `fail_open_events_count`, toggle RAAI Kill-Switch, trip/reset 3-state circuit breaker), (2) **MRM Fairness & 500-Req Benchmark** (Metro vs. Tier-3 parity, 10-bin PSI drift simulator, isolated 500-request concurrency benchmark), (3) **6-Vector Red-Team Matrix**, (4) **Maker-Checker Policy Hot Reload** (two-person distinct `proposer_id` / `approver_id` atomic JSON swap), and (5) **Ed25519 Offline Verifier & SQLite WAL Audit** (`Upload Signed Pack JSON`, `Verify Offline`, `Tamper 1 Row`, `Reset Chain`). |
 
 ---
@@ -141,7 +141,7 @@ The frontend (`frontend/src/App.tsx`) enforces a clean role separation between e
 cd "paytm-pakka"
 ```
 
-### Terminal 1: Setup Virtualenv, Train & Verify ONNX, Run 24 Tests, Start Backend
+### Terminal 1: Setup Virtualenv, Train & Verify ONNX, Run 27 Tests, Start Backend
 ```powershell
 .\run_backend.ps1
 ```
@@ -162,30 +162,34 @@ python scripts\stress_benchmark.py
 
 ---
 
-## Complete 20-Endpoint API Reference
+## Complete 24-Endpoint API Reference
 
 | # | Method | Path | Purpose |
 | :--- | :--- | :--- | :--- |
 | 1 | `POST` | `/api/v1/evaluate` | Synchronous Pre-PIN Hot Gate with strict fail-open guard (dedupe, Tier-0 sanitizer, SMS policy, ONNX + CRC, async ledger/graph tasks) |
-| 2 | `POST` | `/api/v1/mandate/revoke` | Revokes asymmetric AutoPay mandate pre-debit and appends SHA-256 `payee_hash` receipt (`MANDATE_REVOKED_PRE_DEBIT`) to SQLite WAL |
-| 3 | `POST` | `/api/v1/safe-exit` | Records user-initiated Safe-Exit Pause in SQLite WAL without calling NPCI switch |
-| 4 | `GET` | `/api/v1/policy` | Returns current hot-reloadable bank SMS cutoff rules and maker-checker audit log |
-| 5 | `POST` | `/api/v1/policy/update` | Atomically updates bank SMS cutoff rule after two-person maker-checker validation |
-| 6 | `POST` | `/api/v1/claims/rbi-2027` | Computes RBI June 24, 2026 multi-UTR Tri-Rail pack, appends SHA-256 ledger event, signs via Ed25519 |
-| 7 | `POST` | `/api/v1/claims/verify-offline` | Server-side public-key verification helper for Ed25519 signed claim packs |
-| 8 | `POST` | `/api/v1/ops/run-benchmark` | Runs isolated concurrent throughput benchmark (`benchmark_mode=True`) and proves zero DB/MRM pollution |
-| 9 | `GET` | `/api/v1/ops/mrm-drift-demo` | Computes 10-bin training-quantile PSI on 300 synthetic festival-shifted scores without mutating live MRM |
-| 10 | `GET` | `/api/v1/ops/public-key` | Exposes active Ed25519 `public_key_hex` for client-side offline pack verification |
-| 11 | `POST` | `/api/v1/ops/kill-switch/{enabled}` | Toggles independent RAAI Kill-Switch (`true`/`false`) forcing `<5ms` deterministic template phrasing |
-| 12 | `POST` | `/api/v1/ops/circuit-breaker/simulate-fault` | Records synthetic System-2 LLM fault to trip 3-state circuit breaker |
-| 13 | `POST` | `/api/v1/ops/circuit-breaker/reset` | Resets System-2 circuit breaker back to `CLOSED` |
-| 14 | `GET` | `/api/v1/ops/red-team-matrix` | Executes 6 adversarial scenarios (silent drain, AutoPay, gallery QR, collect refund, coercion, homoglyph injection) |
-| 15 | `GET` | `/api/v1/ops/mrm-snapshot` | Returns calibration parity metrics and live rolling window MRM stats + 10-bin PSI detail |
-| 16 | `GET` | `/api/v1/health` | Health probe reporting `status`, `onnx_ready`, active `policy_version`, and `fail_open_events_count` |
-| 17 | `GET` | `/api/v1/audit/verify` | Walks entire `sakshya_events` SQLite WAL table to verify unbroken SHA-256 hash chain |
-| 18 | `POST` | `/api/v1/audit/demo-tamper` | Mutates latest SQLite WAL row payload in place to demonstrate tamper detection |
-| 19 | `POST` | `/api/v1/audit/reset-demo` | Clears `sakshya_events` inside `BEGIN IMMEDIATE` transaction for clean demo restarts |
-| 20 | `GET` | `/api/v1/ops/benchmark` | Returns full `crc_calibration.json` calibration summary loaded by `PakkaEngine` |
+| 2 | `GET` | `/api/v1/wallet/state` | Returns stateful demo wallet balance, saved contacts, passbook, SMS inbox, active mandates, and silent-window summary |
+| 3 | `POST` | `/api/v1/wallet/execute-payment` | Validates 6-digit UPI PIN and balance, settles debit/credit with 12-digit UTR, enforces bank SMS policy, and feeds 15-min rolling small-txn detector |
+| 4 | `POST` | `/api/v1/wallet/simulate-silent-probes` | Executes 2 real Rs.499 new-payee debits into passbook and rolling detector (0 Bank SMS on Jan 2, 2027) so debit #3 triggers `SILENT_MICRO_DRAIN` |
+| 5 | `POST` | `/api/v1/wallet/reset` | Resets demo wallet balance (Rs.62,450.00), passbook, SMS inbox, mandates, and transient engine state |
+| 6 | `POST` | `/api/v1/mandate/revoke` | Revokes asymmetric AutoPay mandate pre-debit, updates wallet mandates, and appends SHA-256 `payee_hash` receipt to SQLite WAL |
+| 7 | `POST` | `/api/v1/safe-exit` | Records user-initiated Safe-Exit Pause in SQLite WAL (and optional `PROTECTED_ZERO_LOSS` passbook entry) without calling NPCI switch |
+| 8 | `GET` | `/api/v1/policy` | Returns current hot-reloadable bank SMS cutoff rules and maker-checker audit log |
+| 9 | `POST` | `/api/v1/policy/update` | Atomically updates bank SMS cutoff rule after two-person maker-checker validation |
+| 10 | `POST` | `/api/v1/claims/rbi-2027` | Computes RBI June 24, 2026 multi-UTR Tri-Rail pack, appends SHA-256 ledger event, signs via Ed25519 |
+| 11 | `POST` | `/api/v1/claims/verify-offline` | Server-side public-key verification helper for Ed25519 signed claim packs |
+| 12 | `POST` | `/api/v1/ops/run-benchmark` | Runs isolated concurrent throughput benchmark (`benchmark_mode=True`) and proves zero DB/MRM pollution |
+| 13 | `GET` | `/api/v1/ops/mrm-drift-demo` | Computes 10-bin training-quantile PSI on 300 synthetic festival-shifted scores without mutating live MRM |
+| 14 | `GET` | `/api/v1/ops/public-key` | Exposes active Ed25519 `public_key_hex` for client-side offline pack verification |
+| 15 | `POST` | `/api/v1/ops/kill-switch/{enabled}` | Toggles independent RAAI Kill-Switch (`true`/`false`) forcing `<5ms` deterministic template phrasing |
+| 16 | `POST` | `/api/v1/ops/circuit-breaker/simulate-fault` | Records synthetic System-2 LLM fault to trip 3-state circuit breaker |
+| 17 | `POST` | `/api/v1/ops/circuit-breaker/reset` | Resets System-2 circuit breaker back to `CLOSED` |
+| 18 | `GET` | `/api/v1/ops/red-team-matrix` | Executes 6 adversarial scenarios (silent drain, AutoPay, gallery QR, collect refund, coercion, homoglyph injection) |
+| 19 | `GET` | `/api/v1/ops/mrm-snapshot` | Returns calibration parity metrics and live rolling window MRM stats + 10-bin PSI detail |
+| 20 | `GET` | `/api/v1/health` | Health probe reporting `status`, `onnx_ready`, active `policy_version`, and `fail_open_events_count` |
+| 21 | `GET` | `/api/v1/audit/verify` | Walks entire `sakshya_events` SQLite WAL table to verify unbroken SHA-256 hash chain |
+| 22 | `POST` | `/api/v1/audit/demo-tamper` | Mutates latest SQLite WAL row payload in place to demonstrate tamper detection |
+| 23 | `POST` | `/api/v1/audit/reset-demo` | Clears `sakshya_events` inside `BEGIN IMMEDIATE` transaction for clean demo restarts |
+| 24 | `GET` | `/api/v1/ops/benchmark` | Returns full `crc_calibration.json` calibration summary loaded by `PakkaEngine` |
 
 ---
 
@@ -195,6 +199,6 @@ python scripts\stress_benchmark.py
 |---|---|
 | **Project** | Paytm Pakka (v2.0) - Pre-PIN UPI Trust Layer & 5-Day Recovery Copilot |
 | **Event & Track** | Paytm Build for India AI Hackathon (Gurugram Edition) - Theme 7: Cross-Cutting Plays |
-| **Verification Baseline** | 24/24 adversarial pytest cases passing; TypeScript + Vite production build verified |
+| **Verification Baseline** | 27/27 adversarial pytest cases passing; TypeScript + Vite production build verified |
 
 **Regulatory & Trademark Disclaimer:** This repository is an independent technical RFC prototype prepared for hackathon evaluation and is not an official product, endorsement, or production release of One97 Communications Limited (Paytm), NPCI, RBI, or HDFC ERGO. All statutory estimates follow RBI Directions of June 24, 2026 (effective January 1, 2027) as non-binding user documentation aids; references to RBI's November 23, 2026 draft safeguards note that rules are not yet final, and AI governance controls align voluntarily with RBI's December 2026 Model Risk Management and Responsible AI guidance. All third-party names and handles belong to their respective owners.

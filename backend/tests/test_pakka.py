@@ -488,3 +488,133 @@ def test_24_health_and_audit_reset_demo_lifecycle() -> None:
     assert reset["reset"] is True
     assert reset["verification"]["status"] == "CHAIN_VERIFIED"
     assert reset["verification"]["total_records"] == 0
+
+
+def test_25_wallet_pin_payment_debits_balance_and_enforces_sms_policy() -> None:
+    r0 = client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    assert r0.status_code == 200
+    assert r0.json()["balance_inr"] == 62450.0
+
+    pre = client.post(
+        "/api/v1/wallet/execute-payment",
+        json={
+            "sender_id": "consumer_test_25",
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2026-12-19",
+            "payee_name": "Kirana PreJan",
+            "payee_vpa": "kirana.pre@okhdfcbank",
+            "amount_inr": 499.0,
+            "is_new_payee": True,
+            "pin": "123456",
+        },
+    )
+    assert pre.status_code == 200
+    pre_body = pre.json()
+    assert pre_body["receipt"]["sms_delivered"] is True
+    assert len(pre_body["wallet"]["sms_inbox"]) == 1
+    assert pre_body["wallet"]["balance_inr"] == 61951.0
+
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    post = client.post(
+        "/api/v1/wallet/execute-payment",
+        json={
+            "sender_id": "consumer_test_25",
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "payee_name": "Kirana PostJan",
+            "payee_vpa": "kirana.post@okhdfcbank",
+            "amount_inr": 499.0,
+            "is_new_payee": True,
+            "pin": "123456",
+        },
+    )
+    assert post.status_code == 200
+    post_body = post.json()
+    assert post_body["receipt"]["sms_delivered"] is False
+    assert post_body["wallet"]["balance_inr"] == 61951.0
+    assert len(post_body["wallet"]["passbook"]) == 1
+    assert post_body["wallet"]["passbook"][0]["utr"] == post_body["receipt"]["utr"]
+    assert len(post_body["wallet"]["sms_inbox"]) == 0
+
+
+def test_26_silent_probes_feed_real_hot_gate_and_trigger_interception() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC", "sender_id": "consumer_probe_26"})
+    probes = client.post(
+        "/api/v1/wallet/simulate-silent-probes",
+        json={
+            "sender_id": "consumer_probe_26",
+            "bank_code": "HDFC",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "probe_amount_inr": 499.0,
+        },
+    )
+    assert probes.status_code == 200
+    pdata = probes.json()
+    assert pdata["probes_executed"] == 2
+    assert pdata["wallet"]["balance_inr"] == 61452.0
+    assert len(pdata["wallet"]["passbook"]) == 2
+    assert len(pdata["wallet"]["sms_inbox"]) == 0
+    assert pdata["wallet"]["silent_window_summary"]["silent_debit_count"] == 2
+
+    third = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "probe-3-26",
+            "sender_id": "consumer_probe_26",
+            "payee_vpa": "micro.probe3@okaxis",
+            "amount_inr": 499.0,
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "is_new_payee": True,
+            "benchmark_mode": False,
+        },
+    )
+    assert third.status_code == 200
+    verdict = third.json()["pakka_verdict"]
+    assert verdict["action"] == "COGNITIVE_PAUSE_15S"
+    assert "SILENT_MICRO_DRAIN" in verdict["reason_codes"]
+
+
+def test_27_passbook_utrs_bundle_into_verified_ed25519_claim_pack() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC", "sender_id": "consumer_claim_27"})
+    probes = client.post(
+        "/api/v1/wallet/simulate-silent-probes",
+        json={
+            "sender_id": "consumer_claim_27",
+            "bank_code": "HDFC",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "probe_amount_inr": 499.0,
+        },
+    ).json()
+    receipts = probes["receipts"]
+    assert len(receipts) == 2
+
+    claim_res = client.post(
+        "/api/v1/claims/rbi-2027",
+        json={
+            "psp_handle": "@pthdfc",
+            "customer_type": "INDIVIDUAL",
+            "incidents": [
+                {
+                    "txn_id": r["txn_id"],
+                    "utr": r["utr"],
+                    "amount_inr": int(r["amount_inr"]),
+                    "txn_date": r["txn_date"],
+                }
+                for r in receipts
+            ],
+            "report_date": "2027-01-04",
+        },
+    )
+    assert claim_res.status_code == 200
+    pack = claim_res.json()
+    assert pack["separate_rail_statuses"]["rail_1_bank_complaint"]["small_value_scheme_eligible"] is True
+    assert verify_signed_evidence_pack(pack)["status"] == "PACK_VERIFIED"

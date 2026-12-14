@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import copy
+import threading
+import time
+from datetime import date
+from typing import Any
+
+from app.resilience import HotReloadBankPolicy
+
+BANK_ACCOUNT_META: dict[str, dict[str, str]] = {
+    "HDFC": {"label": "HDFC Savings ..4821", "psp_handle": "@pthdfc"},
+    "ICICI": {"label": "ICICI Savings ..7319", "psp_handle": "@pthdfc"},
+    "CANARA": {"label": "Canara Savings ..2094", "psp_handle": "@pthdfc"},
+    "SBI": {"label": "SBI Savings ..5512", "psp_handle": "@ptsbi"},
+    "AXIS": {"label": "Axis Savings ..6108", "psp_handle": "@ptaxis"},
+    "YES": {"label": "YES Bank Savings ..9042", "psp_handle": "@ptyes"},
+}
+
+DEFAULT_SAVED_CONTACTS: list[dict[str, Any]] = [
+    {
+        "name": "Gupta Kirana Store",
+        "vpa": "gupta.kirana@okhdfcbank",
+        "is_new_payee": False,
+        "is_verified_essential_mcc": False,
+        "default_amount_inr": 180.0,
+        "tag": "Saved Kirana",
+    },
+    {
+        "name": "Apollo Hospitals ER",
+        "vpa": "apollo.er@hdfcbank",
+        "is_new_payee": True,
+        "is_verified_essential_mcc": True,
+        "default_amount_inr": 18000.0,
+        "tag": "Verified Essential",
+    },
+    {
+        "name": "Metro Electricity Board",
+        "vpa": "bses.bill@okaxis",
+        "is_new_payee": False,
+        "is_verified_essential_mcc": True,
+        "default_amount_inr": 1450.0,
+        "tag": "Utility Bill",
+    },
+]
+
+
+class DemoWalletStore:
+    """Thread-safe stateful demo bank account, passbook, SMS inbox, and AutoPay mandate store."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._utr_seq = 0
+        self.bank_code = "HDFC"
+        self.psp_handle = "@pthdfc"
+        self.balance_inr = 62450.0
+        self.passbook: list[dict[str, Any]] = []
+        self.sms_inbox: list[dict[str, Any]] = []
+        self.active_mandates: list[dict[str, Any]] = []
+        self.saved_contacts = copy.deepcopy(DEFAULT_SAVED_CONTACTS)
+
+    def _next_utr_locked(self) -> str:
+        self._utr_seq += 1
+        ms_tail = (int(time.time() * 1000) + self._utr_seq) % 10_000_000_000
+        return f"70{ms_tail:010d}"
+
+    def _snapshot_locked(self) -> dict[str, Any]:
+        meta = BANK_ACCOUNT_META.get(self.bank_code, {"label": f"{self.bank_code} Savings ..4821", "psp_handle": "@pthdfc"})
+        silent_debits = [
+            t for t in self.passbook
+            if t.get("status") == "DEBITED" and not t.get("sms_delivered", True)
+        ]
+        protected_events = [
+            t for t in self.passbook
+            if t.get("status") == "PROTECTED_ZERO_LOSS"
+        ]
+        return {
+            "account_label": meta["label"],
+            "bank_code": self.bank_code,
+            "psp_handle": self.psp_handle,
+            "balance_inr": round(self.balance_inr, 2),
+            "saved_contacts": copy.deepcopy(self.saved_contacts),
+            "passbook": copy.deepcopy(self.passbook),
+            "sms_inbox": copy.deepcopy(self.sms_inbox),
+            "active_mandates": copy.deepcopy(self.active_mandates),
+            "silent_window_summary": {
+                "silent_debit_count": len(silent_debits),
+                "silent_debit_total_inr": round(sum(float(t["amount_inr"]) for t in silent_debits), 2),
+                "last_reason": silent_debits[0]["sms_suppression_reason"] if silent_debits else "",
+            },
+            "scam_value_prevented_inr": round(
+                sum(float(t.get("amount_saved_inr", 0.0)) for t in protected_events), 2
+            ),
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return self._snapshot_locked()
+
+    def execute_upi_payment(
+        self,
+        policy: HotReloadBankPolicy,
+        bank_code: str,
+        direction: str,
+        channel: str,
+        sim_date: date,
+        payee_name: str,
+        payee_vpa: str,
+        amount_inr: float,
+        is_autopay_mandate: bool = False,
+        mandate_max_amount_inr: float = 0.0,
+        is_new_payee: bool = True,
+        remark: str = "",
+        pin: str = "123456",
+    ) -> dict[str, Any]:
+        if not isinstance(pin, str) or len(pin) != 6 or not pin.isdigit():
+            raise ValueError("Invalid 6-digit UPI PIN.")
+        if amount_inr <= 0:
+            raise ValueError("Amount must be greater than zero.")
+
+        norm_bank = bank_code.upper().strip()
+        norm_dir = direction.upper().strip()
+        norm_chan = channel.upper().strip()
+
+        with self._lock:
+            if norm_dir == "DEBIT" and amount_inr > self.balance_inr:
+                raise ValueError(f"Insufficient balance (Available: Rs.{self.balance_inr:.2f}).")
+
+            self.bank_code = norm_bank
+            self.psp_handle = BANK_ACCOUNT_META.get(norm_bank, {"psp_handle": "@pthdfc"})["psp_handle"]
+
+            if norm_dir == "DEBIT":
+                self.balance_inr = round(self.balance_inr - amount_inr, 2)
+            else:
+                self.balance_inr = round(self.balance_inr + amount_inr, 2)
+
+            utr = self._next_utr_locked()
+            txn_id = f"TXN_{utr[-8:]}"
+            sms_silent, sms_reason = policy.is_sms_silent(norm_bank, amount_inr, norm_dir, norm_chan, sim_date)
+            sms_delivered = not sms_silent
+            suppression_reason = sms_reason if sms_silent else ""
+            display_name = payee_name.strip() or payee_vpa.split("@")[0]
+
+            record: dict[str, Any] = {
+                "txn_id": txn_id,
+                "utr": utr,
+                "payee_name": display_name,
+                "payee_vpa": payee_vpa,
+                "amount_inr": round(float(amount_inr), 2),
+                "txn_date": sim_date.isoformat(),
+                "bank_code": norm_bank,
+                "direction": norm_dir,
+                "channel": norm_chan,
+                "status": "DEBITED" if norm_dir == "DEBIT" else "CREDITED",
+                "sms_delivered": sms_delivered,
+                "sms_suppression_reason": suppression_reason,
+                "is_new_payee": is_new_payee,
+                "remark": remark,
+            }
+            self.passbook.insert(0, record)
+
+            if sms_delivered:
+                verb = "debited" if norm_dir == "DEBIT" else "credited"
+                self.sms_inbox.insert(
+                    0,
+                    {
+                        "sms_id": f"SMS_{utr[-6:]}",
+                        "sender": f"{norm_bank}-BANK",
+                        "date": sim_date.isoformat(),
+                        "utr": utr,
+                        "amount_inr": round(float(amount_inr), 2),
+                        "body": (
+                            f"{norm_bank} Bank: Rs.{amount_inr:.2f} {verb} via {norm_chan} "
+                            f"(UTR {utr}) to {display_name}. Avl Bal Rs.{self.balance_inr:,.2f}."
+                        ),
+                    },
+                )
+
+            if is_autopay_mandate:
+                self.active_mandates.insert(
+                    0,
+                    {
+                        "mandate_id": f"MND_{utr[-6:]}",
+                        "payee_name": display_name,
+                        "payee_vpa": payee_vpa,
+                        "initial_amount_inr": round(float(amount_inr), 2),
+                        "max_recurring_inr": round(float(mandate_max_amount_inr), 2),
+                        "frequency": "MONTHLY",
+                        "status": "ACTIVE",
+                        "created_date": sim_date.isoformat(),
+                    },
+                )
+
+            return {"receipt": copy.deepcopy(record), "wallet": self._snapshot_locked()}
+
+    def record_intercepted_event(
+        self,
+        payee_name: str,
+        payee_vpa: str,
+        amount_inr: float,
+        sim_date: date,
+        action_taken: str,
+        reason_codes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._utr_seq += 1
+            display_name = payee_name.strip() or payee_vpa.split("@")[0]
+            entry: dict[str, Any] = {
+                "txn_id": f"PAKKA_SHIELD_{self._utr_seq:04d}",
+                "utr": f"SHIELD_{self._utr_seq:04d}",
+                "payee_name": display_name,
+                "payee_vpa": payee_vpa,
+                "amount_inr": round(float(amount_inr), 2),
+                "amount_saved_inr": round(float(amount_inr), 2),
+                "txn_date": sim_date.isoformat(),
+                "bank_code": self.bank_code,
+                "direction": "DEBIT",
+                "channel": "UPI",
+                "status": "PROTECTED_ZERO_LOSS",
+                "action_taken": action_taken,
+                "reason_codes": list(reason_codes or []),
+                "sms_delivered": True,
+                "sms_suppression_reason": "",
+            }
+            self.passbook.insert(0, entry)
+            return {"event": copy.deepcopy(entry), "wallet": self._snapshot_locked()}
+
+    def revoke_mandate_in_wallet(self, payee_vpa: str, max_recurring_inr: float = 0.0) -> dict[str, Any]:
+        norm_vpa = payee_vpa.strip().lower()
+        with self._lock:
+            matched = False
+            for m in self.active_mandates:
+                if str(m.get("payee_vpa", "")).strip().lower() == norm_vpa and m.get("status") == "ACTIVE":
+                    m["status"] = "REVOKED"
+                    matched = True
+            if not matched:
+                self._utr_seq += 1
+                self.active_mandates.insert(
+                    0,
+                    {
+                        "mandate_id": f"MND_REV_{self._utr_seq:04d}",
+                        "payee_name": payee_vpa.split("@")[0],
+                        "payee_vpa": payee_vpa,
+                        "initial_amount_inr": 0.0,
+                        "max_recurring_inr": round(float(max_recurring_inr), 2),
+                        "frequency": "MONTHLY",
+                        "status": "REVOKED",
+                        "created_date": date(2027, 1, 2).isoformat(),
+                    },
+                )
+            return self._snapshot_locked()
+
+    def reset(self, bank_code: str = "HDFC") -> dict[str, Any]:
+        norm_bank = bank_code.upper().strip()
+        with self._lock:
+            self.bank_code = norm_bank
+            self.psp_handle = BANK_ACCOUNT_META.get(norm_bank, {"psp_handle": "@pthdfc"})["psp_handle"]
+            self.balance_inr = 62450.0
+            self.passbook = []
+            self.sms_inbox = []
+            self.active_mandates = []
+            return self._snapshot_locked()
