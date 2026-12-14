@@ -69,6 +69,7 @@ ReasonCode = Literal[
     "GALLERY_BUSINESS_SPOOF",
     "COLLECT_REFUND_TRAP",
     "COERCION_MULE_RING",
+    "BEHAVIORAL_COERCION_STRESS",
     "PROMPT_INJECTION_BLOCKED",
     "SOFT_ESSENTIAL_CHECK",
     "SAFE",
@@ -119,6 +120,7 @@ POLYMORPHIC_HEADLINES: dict[str, str] = {
     "GALLERY_BUSINESS_SPOOF": "RUKO: Rs.{init} AAPKE ACCOUNT SE KATENGE (Gallery QR)",
     "COLLECT_REFUND_TRAP": "RUKO: Rs.{init} KATENGE, REFUND NAHI AAYEGA",
     "COERCION_MULE_RING": "RUKO: Rs.{init} NAYE HIGH-RISK ACCOUNT KO JA RAHE HAIN",
+    "BEHAVIORAL_COERCION_STRESS": "RUKO: Dabav ya jaldi mein Rs.{init} transfer mat karein",
     "SOFT_ESSENTIAL_CHECK": "Confirm karein: Rs.{init} - Verified Essential Payment",
     "SAFE": "Rs.{init} Payment Safe Lag Raha Hai",
 }
@@ -153,6 +155,10 @@ POLYMORPHIC_MESSAGES: dict[str, list[str]] = {
         "Call ya video par dabav mein paisa mat bhejein. Safe-Exit Pause use karein.",
         "High-risk naya receiver aur session switching signal mila hai. PIN mat daalein.",
         "Koi bhi sarkari adhikari ya support agent call par UPI transfer nahi karwata.",
+    ],
+    "BEHAVIORAL_COERCION_STRESS": [
+        "Naye account par jaldi paste, app-switching aur ghabrahat ke sanket mile hain. Aage badhne ke liye Safe Hold Vault chunein.",
+        "Agar koi phone par bolkar yeh payment karwa raha hai, to turant Safe-Exit ya Reversible Hold-to-Settle use karein.",
     ],
     "SOFT_ESSENTIAL_CHECK": [
         "Yeh is verified hospital / essential receiver ko aapka pehla payment hai. Amount aur naam check karke aage badhein.",
@@ -193,9 +199,12 @@ class PaymentIntent(BaseModel):
     mandate_max_amount_inr: float = Field(default=0.0, ge=0.0)
     mandate_frequency: Literal["NONE", "WEEKLY", "MONTHLY"] = "NONE"
     app_switch_blur_count: int = Field(default=0, ge=0)
+    app_switch_count: int | None = Field(default=None, ge=0)
     vpa_pasted_flag: bool = False
     amount_edit_count: int = Field(default=0, ge=0)
     inter_digit_hesitation_ms: float = Field(default=220.0, ge=0.0)
+    keystroke_flight_cv: float = Field(default=0.0, ge=0.0)
+    paste_to_pay_ms: float = Field(default=0.0, ge=0.0)
     screen_share_active: bool = False
     dot_fri_risk: bool = False
     is_verified_essential_mcc: bool = False
@@ -254,6 +263,28 @@ class PakkaEngine:
     def update_warm_graph(self, sender_id: str, payee_vpa: str, amount_inr: float, is_collect: bool) -> None:
         with self._state_lock:
             self.mule_graph.add_edge(sender_id, payee_vpa, ts=time.time(), amount=amount_inr, is_collect=is_collect)
+
+    def inject_live_mule_convergence(self, payee_vpa: str) -> dict[str, Any]:
+        """Injects sudden real burst inflows + fast cashout onto payee_vpa so Hold-to-Settle auto-aborts."""
+        target = payee_vpa.strip()
+        now = time.time()
+        with self._state_lock:
+            for i in range(3):
+                self.mule_graph.add_edge(
+                    f"victim_burst_{int(now)}_{i}",
+                    target,
+                    ts=now - 25 + i * 7,
+                    amount=round(24_000.0 + i * 6_500.0, 2),
+                    is_collect=True,
+                )
+            self.mule_graph.add_edge(
+                target,
+                f"cashout_burst_{int(now)}",
+                ts=now - 3,
+                amount=48_500.0,
+                is_collect=False,
+            )
+        return self.get_payee_ego_graph(target)
 
     def record_small_debit(self, sender_id: str, amount_inr: float, is_new_payee: bool) -> int:
         """Records a settled <=Rs.500 new-payee debit into the 15-minute rolling silent-drain detector."""
@@ -499,6 +530,18 @@ class PakkaEngine:
         proto_sims = self._compute_proto_similarities(req.payee_vpa, req.is_new_payee)
         nearest_proto = int(np.argmax(proto_sims))
 
+        effective_blur = max(req.app_switch_blur_count, req.app_switch_count or 0)
+        cv_comp = min(1.0, req.keystroke_flight_cv / 0.85) * 0.35
+        paste_comp = (
+            0.28
+            if (req.paste_to_pay_ms > 0.0 and req.paste_to_pay_ms <= 2500.0)
+            else (0.14 if req.vpa_pasted_flag else 0.0)
+        )
+        blur_comp = min(1.0, effective_blur / 3.0) * 0.25
+        edit_comp = min(1.0, req.amount_edit_count / 3.0) * 0.12
+        coercion_stress_score = round(min(1.0, cv_comp + paste_comp + blur_comp + edit_comp), 4)
+        coercion_stress_flagged = req.is_new_payee and coercion_stress_score >= 0.62
+
         features = np.array(
             [[
                 req.amount_inr,
@@ -511,8 +554,8 @@ class PakkaEngine:
                 proto_sims[0],
                 proto_sims[1],
                 proto_sims[2],
-                float(req.app_switch_blur_count),
-                float(req.vpa_pasted_flag),
+                float(effective_blur),
+                float(req.vpa_pasted_flag or (req.paste_to_pay_ms > 0.0)),
                 float(req.amount_edit_count),
                 req.inter_digit_hesitation_ms,
                 float(req.screen_share_active),
@@ -539,9 +582,11 @@ class PakkaEngine:
             reason_codes.append("GALLERY_BUSINESS_SPOOF")
         if req.is_collect_request and req.is_new_payee:
             reason_codes.append("COLLECT_REFUND_TRAP")
-        coached_signal = req.app_switch_blur_count >= 2 and req.vpa_pasted_flag and req.is_new_payee
+        coached_signal = effective_blur >= 2 and req.vpa_pasted_flag and req.is_new_payee
         if req.screen_share_active or max(proto_sims) >= 0.72 or req.dot_fri_risk or coached_signal:
             reason_codes.append("COERCION_MULE_RING")
+        if coercion_stress_flagged:
+            reason_codes.append("BEHAVIORAL_COERCION_STRESS")
         if injection_detected:
             reason_codes.append("PROMPT_INJECTION_BLOCKED")
 
@@ -619,6 +664,14 @@ class PakkaEngine:
                 prob=prob,
             )
 
+        settlement_recommendation: Literal["INSTANT_SETTLE", "HOLD_TO_SETTLE_LIEN", "HOLD_WITH_FAMILY_COSIGN"]
+        if action == "FAST_LANE":
+            settlement_recommendation = "INSTANT_SETTLE"
+        elif req.trusted_guardian_consented and req.amount_inr >= 10_000:
+            settlement_recommendation = "HOLD_WITH_FAMILY_COSIGN"
+        else:
+            settlement_recommendation = "HOLD_TO_SETTLE_LIEN"
+
         pipeline_trace = [
             {
                 "stage": "Stage 0: URI & Tier-0 Hygiene",
@@ -627,10 +680,10 @@ class PakkaEngine:
                 "detail": "Injection blocked & raw text dropped" if injection_detected else "Dual dedupe + Zero-PII strip",
             },
             {
-                "stage": "Stage 1: ONNX + LARC Hot Gate",
+                "stage": "Stage 1: ONNX + LARC + Coercion",
                 "status": action,
                 "latency_ms": max(t_stage1_ms, 0.01),
-                "detail": f"s={round(prob, 4)} vs tau={round(threshold, 4)} | g={larc_info['larc_monetary_index']}",
+                "detail": f"s={round(prob, 4)} | stress={coercion_stress_score} | g={larc_info['larc_monetary_index']}",
             },
             {
                 "stage": "Stage 2: TreeSHAP & Guard",
@@ -639,16 +692,20 @@ class PakkaEngine:
                 "detail": "Exact C++ SHAP computed" if local_explanation else "Fast-lane skipped SHAP",
             },
             {
-                "stage": "Stage 3: Pre-PIN Decision",
-                "status": "PAUSED" if action == "COGNITIVE_PAUSE_15S" else ("NUDGED" if action == "SOFT_NUDGE" else "READY_FOR_PIN"),
+                "stage": "Stage 3: Hold-to-Settle / PIN Gate",
+                "status": settlement_recommendation,
                 "latency_ms": fallback_render_ms,
-                "detail": "NPCI PIN pad gated before entry" if action != "FAST_LANE" else "Zero-friction NPCI PIN handoff",
+                "detail": (
+                    "Reversible Hold Vault recommended (25s demo / 15m-4h prod)"
+                    if settlement_recommendation != "INSTANT_SETTLE"
+                    else "Zero-friction instant NPCI PIN handoff"
+                ),
             },
             {
-                "stage": "Stage 4: Merkle & Drift Hook",
-                "status": "SKIPPED_BENCH" if req.benchmark_mode else "QUEUED_ASYNC",
+                "stage": "Stage 4: Merkle & Mule Daemon",
+                "status": "SKIPPED_BENCH" if req.benchmark_mode else "ACTIVE_ASYNC",
                 "latency_ms": 0.0,
-                "detail": "Background SQLite WAL + 10-bin PSI + Page-Hinkley",
+                "detail": "Background SQLite WAL + ProtoCP Hold Watcher + PSI",
             },
         ]
 
@@ -664,7 +721,13 @@ class PakkaEngine:
                 "larc_monetary_index": larc_info["larc_monetary_index"],
                 "exposure_cap_breached": larc_info["exposure_cap_breached"],
                 "larc_detail": larc_info,
+                "coercion_stress_score": coercion_stress_score,
+                "coercion_stress_flagged": coercion_stress_flagged,
+                "settlement_recommendation": settlement_recommendation,
+                "recommended_hold_seconds": 25 if settlement_recommendation != "INSTANT_SETTLE" else 0,
+                "prod_hold_window": "15m-4h" if settlement_recommendation != "INSTANT_SETTLE" else "INSTANT",
                 "local_explanation": local_explanation,
+                "plain_hindi_reasons": (local_explanation or {}).get("plain_hindi_reasons", []),
                 "pipeline_trace": pipeline_trace,
                 "reason_codes": reason_codes,
                 "proto_scores": {
