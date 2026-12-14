@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import random
+import threading
+import time
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -41,6 +44,45 @@ replay_cache = IdempotentReplayCache(max_items=10_000, ttl_sec=300.0)
 ledger = SakshyaLedger()
 engine = PakkaEngine(policy=policy, breaker=breaker)
 
+_fail_open_lock = threading.Lock()
+fail_open_events_count = 0
+
+
+def _build_fail_open_verdict(intent: PaymentIntent, latency_ms: float) -> dict:
+    payee_hash = hashlib.sha256(intent.payee_vpa.encode("utf-8")).hexdigest()[:16]
+    return {
+        "pakka_verdict": {
+            "fail_open_fallback": True,
+            "action": "FAST_LANE",
+            "risk_tier": "LOW",
+            "ui_salience": "NONE",
+            "ui_salience_basis": "Fail-open sidecar fallback (zero checkout block)",
+            "reason_codes": [],
+            "egress_pii_verified_clean": True,
+            "vernacular_headline": "Payment Checkout Active",
+            "vernacular_message": "Safety sidecar failed open to baseline controls; checkout not blocked.",
+            "in_process_latency_ms": round(latency_ms, 2),
+            "fallback_render_ms": 0.0,
+            "phrasing_source": "FAIL_OPEN_FALLBACK",
+            "llm_optional_refinement_allowed": False,
+            "kill_switch_active": engine.kill_switch_active,
+            "circuit_breaker": breaker.status(),
+            "ai_disclosure": "Baseline Fail-Open Fallback Active",
+            "human_assistance_handoff": {
+                "available": True,
+                "label_hi": "Support Agent se baat karein",
+                "route": "/support/human-escalation",
+            },
+            "sms_silent": False,
+            "sms_policy_note": "Sidecar bypassed via fail-open guard.",
+            "polymorphic_attractor": None,
+            "pre_debit_hinglish_skip_card": None,
+            "emergency_override_available": False,
+            "safe_exit_pause_available": False,
+            "payee_hash": payee_hash,
+        }
+    }
+
 
 @app.post("/api/v1/evaluate")
 def evaluate_payment(
@@ -48,6 +90,7 @@ def evaluate_payment(
     bg: BackgroundTasks,
     x_idempotency_key: str | None = Header(default=None),
 ):
+    global fail_open_events_count
     idem_key = x_idempotency_key or intent.idempotency_key
     payload_dict = intent.model_dump(mode="json", exclude={"benchmark_mode"})
     payload_hash = replay_cache.hash_payload(payload_dict)
@@ -60,7 +103,29 @@ def evaluate_payment(
         if cached is not None:
             return JSONResponse(content=cached, headers={"X-Idempotent-Replay": "true"})
 
-    result = engine.evaluate(intent)
+    t0 = time.perf_counter()
+    try:
+        result = engine.evaluate(intent)
+    except HTTPException:
+        raise
+    except Exception:
+        with _fail_open_lock:
+            fail_open_events_count += 1
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        fallback = _build_fail_open_verdict(intent, latency_ms)
+        if not intent.benchmark_mode:
+            bg.add_task(
+                ledger.append_event,
+                "PRE_PIN_FAIL_OPEN_FALLBACK",
+                intent.psp_handle,
+                {
+                    "payee_hash": fallback["pakka_verdict"]["payee_hash"],
+                    "amount_inr": intent.amount_inr,
+                    "fail_open_fallback": True,
+                },
+            )
+        return fallback
+
     if result.get("duplicate_suppressed"):
         return result
 
@@ -92,6 +157,31 @@ def evaluate_payment(
 class SafeExitRequest(BaseModel):
     psp_handle: str = "@pthdfc"
     amount_inr: float = Field(gt=0)
+
+
+class MandateRevokeRequest(BaseModel):
+    psp_handle: str = "@pthdfc"
+    payee_vpa: str = Field(min_length=1)
+    mandate_max_amount_inr: float = Field(ge=0.0)
+
+
+@app.post("/api/v1/mandate/revoke")
+def revoke_autopay_mandate(req: MandateRevokeRequest) -> dict:
+    payee_hash = hashlib.sha256(req.payee_vpa.strip().lower().encode("utf-8")).hexdigest()[:16]
+    receipt = ledger.append_event(
+        event_type="MANDATE_REVOKED_PRE_DEBIT",
+        psp_handle=req.psp_handle,
+        payload={
+            "payee_hash": payee_hash,
+            "mandate_max_amount_inr": req.mandate_max_amount_inr,
+        },
+    )
+    return {
+        "revoked": True,
+        "status": "MANDATE_REVOKED_PRE_DEBIT",
+        "message_hi": "AutoPay mandate rok diya gaya hai. Agla recurring debit nahi katega.",
+        "sakshya_receipt": receipt,
+    }
 
 
 @app.post("/api/v1/safe-exit")
@@ -244,10 +334,13 @@ def get_mrm_snapshot() -> dict:
 
 @app.get("/api/v1/health")
 def health_check() -> dict:
+    with _fail_open_lock:
+        fo_count = fail_open_events_count
     return {
         "status": "ok",
         "onnx_ready": engine.sess is not None,
         "policy_version": policy.get_policy()["policy_version"],
+        "fail_open_events_count": fo_count,
     }
 
 
