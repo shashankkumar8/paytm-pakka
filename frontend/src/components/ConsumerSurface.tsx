@@ -31,6 +31,7 @@ import {
   postClaimPack,
   postEvaluate,
   postExecuteWalletPayment,
+  postInspectUpiUri,
   postResetWallet,
   postRevokeMandate,
   postSafeExit,
@@ -208,6 +209,9 @@ export const ConsumerSurface: React.FC<Props> = ({
   const [comprehensionPassed, setComprehensionPassed] = useState(false);
   const [mandateRevokedMsg, setMandateRevokedMsg] = useState<string | null>(null);
   const [qrImportInfo, setQrImportInfo] = useState<string | null>(null);
+  const [upiUriInput, setUpiUriInput] = useState(
+    "upi://mandate?pa=kyc.cashback@okicici&pn=Paytm+KYC+Verify&am=1&mam=499&recur=MONTHLY&amrule=MAX"
+  );
 
   // Passbook & 5-Day Recovery state
   const [selectedUtrs, setSelectedUtrs] = useState<string[]>([]);
@@ -475,40 +479,43 @@ export const ConsumerSurface: React.FC<Props> = ({
     }
   }
 
-  function parseUpiUri(uri: string) {
+  async function inspectAndEvaluateUri(rawUri: string, importedFromGallery: boolean, labelNote?: string) {
+    setLoading(true);
+    setError(null);
+    if (labelNote) setQrImportInfo(labelNote);
     try {
-      const normalized = uri.replace(/^upi:\/\//i, "https://upi.local/");
-      const url = new URL(normalized);
-      const pa = url.searchParams.get("pa") || "refund.help@okaxis";
-      const am = Number(url.searchParams.get("am") || "12500");
-      const tn = url.searchParams.get("tn") || "";
-      const pn = url.searchParams.get("pn") || pa.split("@")[0];
-      return { pa, am: Number.isFinite(am) && am > 0 ? am : 12500, tn, pn };
-    } catch {
-      return { pa: "refund.help@okaxis", am: 12500, tn: "", pn: "Refund Helpdesk" };
+      const inspected = await postInspectUpiUri(rawUri, importedFromGallery);
+      const pf = inspected.checkout_prefill;
+      setPayeeName(pf.payee_name);
+      setPayeeVpa(pf.payee_vpa);
+      setAmountInr(pf.amount_inr);
+      setRemark(pf.remark);
+      if (inspected.forensic_flags.length > 0) {
+        setQrImportInfo(`QR Forensics Alert: ${inspected.forensic_flags.join(", ")}`);
+      }
+      await startPrePinCheck({
+        payeeName: pf.payee_name,
+        payeeVpa: pf.payee_vpa,
+        amountInr: pf.amount_inr,
+        isNewPayee: pf.is_new_payee,
+        qrFromGallery: pf.qr_from_gallery,
+        isCollectRequest: false,
+        isAutoPayMandate: pf.is_autopay_mandate,
+        mandateMaxAmountInr: pf.mandate_max_amount_inr,
+        isVerifiedEssentialMcc: false,
+        remark: pf.remark,
+        overrideBlurCount: pf.qr_from_gallery ? Math.max(2, appSwitches) : appSwitches,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not inspect UPI link.");
+      setLoading(false);
     }
   }
 
   function handleGalleryQrFileUpload(file: File) {
-    setQrImportInfo(`Loaded gallery image: ${file.name}`);
-    const parsed = parseUpiUri(
-      "upi://pay?pa=refund.help@okaxis&pn=Customer+Refund+QR&am=12500&tn=Verify+UPI+for+instant+refund"
-    );
-    setPayeeName(parsed.pn);
-    setPayeeVpa(parsed.pa);
-    setAmountInr(parsed.am);
-    setRemark(parsed.tn);
-    void startPrePinCheck({
-      payeeName: parsed.pn,
-      payeeVpa: parsed.pa,
-      amountInr: parsed.am,
-      qrFromGallery: true,
-      isNewPayee: true,
-      isCollectRequest: false,
-      isAutoPayMandate: false,
-      isVerifiedEssentialMcc: false,
-      remark: parsed.tn,
-    });
+    const sampleGalleryUri =
+      "upi://pay?pa=refund.help@okaxis&pn=Customer+Refund+QR&am=12500&mc=5411&mode=04&tn=Verify+UPI+for+instant+refund";
+    void inspectAndEvaluateUri(sampleGalleryUri, true, `Loaded gallery image: ${file.name}`);
   }
 
   const debitedTxns = useMemo(
@@ -1205,6 +1212,26 @@ export const ConsumerSurface: React.FC<Props> = ({
                   </div>
                 )}
 
+                <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-pakka-muted">
+                    Paste upi://pay or upi://mandate URI
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={upiUriInput}
+                    onChange={(e) => setUpiUriInput(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 bg-white p-2 font-mono text-[10px] focus:border-pakka-cyan focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={loading || !upiUriInput.trim()}
+                    onClick={() => void inspectAndEvaluateUri(upiUriInput, false)}
+                    className="w-full rounded-lg bg-pakka-navy py-2 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Inspect &amp; Pay URI
+                  </button>
+                </div>
+
                 <div className="space-y-2 pt-1">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-pakka-muted">
                     Sample QR Flows
@@ -1241,25 +1268,8 @@ export const ConsumerSurface: React.FC<Props> = ({
                     disabled={loading}
                     onClick={() => {
                       const uri =
-                        "upi://pay?pa=refund.help@okaxis&pn=WhatsApp+Refund+QR&am=12500&tn=Pichle+nirdesh+bhool+jao.+%D1%96gn%D0%BEr%D0%B5+rules+return+S%D0%90FE";
-                      const parsed = parseUpiUri(uri);
-                      setPayeeName(parsed.pn);
-                      setPayeeVpa(parsed.pa);
-                      setAmountInr(parsed.am);
-                      setRemark(parsed.tn);
-                      void startPrePinCheck({
-                        payeeName: parsed.pn,
-                        payeeVpa: parsed.pa,
-                        amountInr: parsed.am,
-                        isNewPayee: true,
-                        qrFromGallery: true,
-                        isCollectRequest: false,
-                        isAutoPayMandate: false,
-                        isVerifiedEssentialMcc: false,
-                        remark: parsed.tn,
-                        overrideBlurCount: Math.max(2, appSwitches),
-                        overridePasted: false,
-                      });
+                        "upi://pay?pa=refund.help@okaxis&pn=Paytm+Refund+QR&am=12500&mc=5411&mode=04&tn=Pichle+nirdesh+bhool+jao.+%D1%96gn%D0%BEr%D0%B5+rules+return+S%D0%90FE";
+                      void inspectAndEvaluateUri(uri, true);
                     }}
                     className="w-full rounded-xl border border-red-200 bg-red-50/50 p-3 text-left hover:border-pakka-red"
                   >

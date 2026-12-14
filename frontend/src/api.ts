@@ -78,6 +78,28 @@ export interface PakkaVerdict {
   outbound_llm_payload: Record<string, unknown>;
   egress_pii_verified_clean: boolean;
   payee_hash: string;
+  fail_open_fallback?: boolean;
+  fail_open_reason?: string;
+  larc_monetary_index?: number;
+  exposure_cap_breached?: boolean;
+  larc_detail?: {
+    larc_monetary_index: number;
+    exposure_cap_breached: boolean;
+    capped_exposure_inr: number;
+    dispute_cost_inr: number;
+  };
+  local_explanation?: {
+    base_log_odds: number;
+    raw_margin: number;
+    additivity_error: number;
+    top_drivers: Array<{
+      feature: string;
+      value: number;
+      shap_log_odds: number;
+      direction: "INCREASES_RISK" | "REDUCES_RISK";
+    }>;
+    counterfactual_note: string;
+  } | null;
 }
 
 export interface EvaluateResponse {
@@ -377,5 +399,117 @@ export async function simulateAuditTamper() {
 
 export async function resetAuditDemo() {
   const res = await fetch("/api/v1/audit/reset-demo", { method: "POST" });
+  return res.json();
+}
+
+export interface UpiForensicResult {
+  valid_upi_uri: boolean;
+  forensic_flags: string[];
+  remark_injection_detected: boolean;
+  risk_tier: "LOW" | "HIGH";
+  risk_summary: string;
+  is_mandate: boolean;
+  suggested_amount_inr: number;
+  suggested_mandate_max_inr: number;
+  parsed_fields: Record<string, unknown>;
+  checkout_prefill: {
+    payee_vpa: string;
+    payee_name: string;
+    amount_inr: number;
+    mandate_max_amount_inr: number;
+    is_autopay_mandate: boolean;
+    qr_from_gallery: boolean;
+    is_new_payee: boolean;
+    remark: string;
+  };
+}
+
+export async function postInspectUpiUri(uri: string, imported_from_gallery = false): Promise<UpiForensicResult> {
+  const res = await fetch("/api/v1/upi/inspect-uri", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ uri, imported_from_gallery }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export interface EgoGraphNode {
+  id: string;
+  role: "WARMUP_PROBE" | "VICTIM_INFLOW" | "TARGET_PAYEE" | "CASHOUT_MULE";
+  in_degree: number;
+  out_degree: number;
+}
+
+export interface EgoGraphEdge {
+  source: string;
+  target: string;
+  amount_inr: number;
+  age_sec: number;
+  is_collect: boolean;
+  edge_type: "CAMOUFLAGE_WARMUP" | "BURST_INFLOW" | "FAST_CASHOUT";
+}
+
+export interface EgoGraphData {
+  payee_vpa: string;
+  present_in_graph: boolean;
+  nodes: EgoGraphNode[];
+  edges: EgoGraphEdge[];
+  behavioral_vector_4d: {
+    burstiness: number;
+    fast_cashout: number;
+    value_asymmetry: number;
+    collect_ratio: number;
+  };
+  proto_similarities: {
+    pass_through_mule: number;
+    micro_probe_harvester: number;
+    collect_burst_hub: number;
+  };
+  nearest_prototype_index: number;
+  proto_thresholds: {
+    metro: number;
+    tier3: number;
+  };
+}
+
+export async function getEgoGraph(payee_vpa: string): Promise<EgoGraphData> {
+  const res = await fetch(`/api/v1/ops/graph-ego/${encodeURIComponent(payee_vpa)}`);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export interface ConformalIpcwSimData {
+  target_budget_rate: number;
+  current_alpha_t: number;
+  naive_final_alpha_t: number;
+  eta_gain: number;
+  stability_condition: string;
+  delay_cdf: Record<string, number>;
+  naive_budget_overshoot_pct: number;
+  ipcw_budget_overshoot_pct: number;
+  daily_series: Array<{
+    day: number;
+    drift_active: boolean;
+    true_fraud_rate: number;
+    naive_estimated_rate: number;
+    ipcw_estimated_rate: number;
+    naive_alpha_t: number;
+    ipcw_alpha_t: number;
+    naive_realized_loss_inr: number;
+    ipcw_realized_loss_inr: number;
+  }>;
+}
+
+export async function getConformalIpcwSim(): Promise<ConformalIpcwSimData> {
+  const res = await fetch("/api/v1/ops/conformal-ipcw-sim");
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
   return res.json();
 }
