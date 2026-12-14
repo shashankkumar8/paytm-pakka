@@ -5,10 +5,13 @@ import {
   ArrowUpRight,
   Building2,
   Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   Delete,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   History,
   Lock,
@@ -41,7 +44,7 @@ import {
   postSetPanicSwitch,
   postVerifyMerchantScreenshot,
 } from "../api";
-import { playPakkaChime, speakVernacular } from "../lib/audio";
+import { playPakkaChime, playSuccessChime, speakVernacular } from "../lib/audio";
 import { decodeQrFromFile, scanQrFromVideoFrame } from "../lib/qrDecode";
 
 export type ConsumerTab = "pay" | "qr" | "autopay" | "passbook";
@@ -75,6 +78,7 @@ interface Props {
   onVerdict: (res: EvaluateResponse) => void;
   onClaimGenerated: (signedPack: Record<string, unknown>) => void;
   sandboxSignal: SandboxInjectionPayload | null;
+  seniorEase?: boolean;
 }
 
 interface ClaimScenario {
@@ -160,6 +164,7 @@ function formatInr(val: number): string {
 
 interface PendingCheckout {
   payeeName: string;
+  bankingName: string;
   payeeVpa: string;
   amountInr: number;
   bankCode: PaymentIntentPayload["bank_code"];
@@ -173,6 +178,14 @@ interface PendingCheckout {
   isVerifiedEssentialMcc: boolean;
   remark: string;
 }
+
+type CheckoutPhase =
+  | "idle"
+  | "amount_confirm"
+  | "pakka_guard"
+  | "upi_pin"
+  | "processing"
+  | "success";
 
 export const ConsumerSurface: React.FC<Props> = ({
   mode,
@@ -192,9 +205,11 @@ export const ConsumerSurface: React.FC<Props> = ({
   onVerdict,
   onClaimGenerated,
   sandboxSignal,
+  seniorEase = false,
 }) => {
   // Consumer checkout fields
-  const [transferSubMode, setTransferSubMode] = useState<"vpa" | "bills">("vpa");
+  const [transferSubMode, setTransferSubMode] = useState<"mobile" | "vpa">("mobile");
+  const [recipientQuery, setRecipientQuery] = useState("gupta.kirana@okhdfcbank");
   const [payeeName, setPayeeName] = useState("Gupta Kirana Store");
   const [payeeVpa, setPayeeVpa] = useState("gupta.kirana@okhdfcbank");
   const [amountInr, setAmountInr] = useState(180);
@@ -227,21 +242,24 @@ export const ConsumerSurface: React.FC<Props> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Pre-PIN modal + PIN pad + Receipt state
+  // Pre-PIN modal + Native 6-step Checkout state
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>("idle");
   const [pendingCheckout, setPendingCheckout] = useState<PendingCheckout | null>(null);
   const [lastRes, setLastRes] = useState<EvaluateResponse | null>(null);
-  const [pinPadOpen, setPinPadOpen] = useState(false);
   const [pinDigits, setPinDigits] = useState("");
+  const [showPinDigits, setShowPinDigits] = useState(false);
   const [pinSubmitting, setPinSubmitting] = useState(false);
   const [settledReceipt, setSettledReceipt] = useState<{
     utr: string;
     payeeName: string;
+    bankingName: string;
     payeeVpa: string;
     amountInr: number;
     smsDelivered: boolean;
     balanceAfter: number;
+    timestampLabel: string;
   } | null>(null);
   const [safeExitScreen, setSafeExitScreen] = useState<{ title: string; subtitle: string } | null>(null);
   const [voiceNote, setVoiceNote] = useState("");
@@ -288,8 +306,9 @@ export const ConsumerSurface: React.FC<Props> = ({
   useEffect(() => {
     if (!sandboxSignal) return;
     if (sandboxSignal.type === "coercion") {
-      setPayeeName(sandboxSignal.payeeName || "RBI Verification Account");
-      setPayeeVpa(sandboxSignal.payeeVpa || "safe.rbi.verify@ybl");
+      setPayeeName(sandboxSignal.payeeName || "Cyber Desk Verification");
+      setPayeeVpa(sandboxSignal.payeeVpa || "kyc.arrest.desk@okicici");
+      setRecipientQuery(sandboxSignal.payeeVpa || "kyc.arrest.desk@okicici");
       setAmountInr(sandboxSignal.amount || 35000);
       setVpaPasted(true);
       setAppSwitches((s) => Math.max(2, s + 2));
@@ -297,9 +316,10 @@ export const ConsumerSurface: React.FC<Props> = ({
     } else if (sandboxSignal.type === "silent_probes_ready" && sandboxSignal.verdictRes) {
       const v = sandboxSignal.verdictRes.pakka_verdict;
       setPendingCheckout({
-        payeeName: "Quick Topup Agent 3",
-        payeeVpa: "micro.probe3@okaxis",
-        amountInr: 499,
+        payeeName: sandboxSignal.payeeName || "Unknown Utility Collect",
+        bankingName: "UNKNOWN UTILITY COLLECT",
+        payeeVpa: sandboxSignal.payeeVpa || "fresh.drain99@okhdfcbank",
+        amountInr: sandboxSignal.amount || 499,
         bankCode,
         channel,
         direction: "DEBIT",
@@ -314,13 +334,34 @@ export const ConsumerSurface: React.FC<Props> = ({
       setLastRes(sandboxSignal.verdictRes);
       onVerdict(sandboxSignal.verdictRes);
       if (v) {
-        playPakkaChime(v.risk_tier === "HIGH" ? "HIGH" : "SAFE");
-        if (v.risk_tier === "HIGH") {
-          setVoiceNote(speakVernacular(`${v.vernacular_headline}. ${v.vernacular_message}`).note);
+        if (v.action === "FAST_LANE") {
+          setCheckoutPhase("upi_pin");
+        } else {
+          setCheckoutPhase("pakka_guard");
+          playPakkaChime(v.risk_tier === "HIGH" ? "HIGH" : "MEDIUM");
+          if (v.risk_tier === "HIGH") {
+            setVoiceNote(speakVernacular(`${v.vernacular_headline}. ${v.vernacular_message}`).note);
+          }
         }
       }
     }
   }, [sandboxSignal]);
+
+  // Keyboard support for NPCI 6-Digit UPI PIN screen
+  useEffect(() => {
+    if (checkoutPhase !== "upi_pin") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key >= "0" && e.key <= "9") {
+        setPinDigits((d) => (d.length < 6 ? d + e.key : d));
+      } else if (e.key === "Backspace") {
+        setPinDigits((d) => d.slice(0, -1));
+      } else if (e.key === "Enter" && pinDigits.length === 6 && !pinSubmitting) {
+        void confirmPinPayment();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [checkoutPhase, pinDigits, pinSubmitting]);
 
   // Poll Pakka Parivar Co-Sign when active for this payment
   useEffect(() => {
@@ -332,7 +373,6 @@ export const ConsumerSurface: React.FC<Props> = ({
         if (p && p.request_id === cosignRequestId) {
           setCosignStatus(p.status);
           if (p.status === "REJECTED") {
-            setPinPadOpen(false);
             window.clearInterval(id);
             void triggerSafeExitAndShield(
               lastRes?.pakka_verdict?.reason_codes || ["PAKKA_PARIVAR_GUARDIAN_BLOCK"],
@@ -358,6 +398,69 @@ export const ConsumerSurface: React.FC<Props> = ({
     lastKeyTsRef.current = now;
   }
 
+  function resolveRecipientTarget(rawInput: string) {
+    const trimmed = rawInput.trim();
+    const match = wallet?.saved_contacts.find(
+      (c) =>
+        c.vpa.toLowerCase() === trimmed.toLowerCase() ||
+        (c.mobile && c.mobile === trimmed) ||
+        c.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (match) {
+      return {
+        payeeName: match.name,
+        bankingName: match.banking_name || match.name.toUpperCase(),
+        payeeVpa: match.vpa,
+        isNewPayee: match.is_new_payee,
+        isVerifiedEssentialMcc: match.is_verified_essential_mcc,
+      };
+    }
+    const cleanVpa = trimmed.includes("@") ? trimmed : `${trimmed.replace(/\s+/g, "").toLowerCase()}@okaxis`;
+    const derivedName = cleanVpa.split("@")[0] || "UPI Recipient";
+    return {
+      payeeName,
+      bankingName: (payeeName || derivedName).toUpperCase(),
+      payeeVpa: cleanVpa,
+      isNewPayee: true,
+      isVerifiedEssentialMcc: false,
+    };
+  }
+
+  function openCheckoutSheet(cfg: Partial<PendingCheckout>) {
+    setError(null);
+    setSettledReceipt(null);
+    setSafeExitScreen(null);
+    setLastRes(null);
+    setPinDigits("");
+    setShowPinDigits(false);
+    setAttractorNote("");
+    setComprehensionPassed(false);
+    setShowWhyStopped(false);
+    setMandateRevokedMsg(null);
+    setCosignStatus(null);
+    setCosignRequestId(null);
+
+    const resolved = resolveRecipientTarget(cfg.payeeVpa ?? payeeVpa ?? recipientQuery);
+    const target: PendingCheckout = {
+      payeeName: cfg.payeeName ?? resolved.payeeName,
+      bankingName: cfg.bankingName ?? resolved.bankingName,
+      payeeVpa: cfg.payeeVpa ?? resolved.payeeVpa,
+      amountInr: cfg.amountInr ?? Number(amountInr),
+      bankCode: cfg.bankCode ?? bankCode,
+      channel: cfg.channel ?? channel,
+      direction: cfg.direction ?? direction,
+      isNewPayee: cfg.isNewPayee ?? resolved.isNewPayee,
+      isCollectRequest: cfg.isCollectRequest ?? false,
+      qrFromGallery: cfg.qrFromGallery ?? false,
+      isAutoPayMandate: cfg.isAutoPayMandate ?? false,
+      mandateMaxAmountInr: cfg.mandateMaxAmountInr ?? 0,
+      isVerifiedEssentialMcc: cfg.isVerifiedEssentialMcc ?? resolved.isVerifiedEssentialMcc,
+      remark: cfg.remark ?? remark,
+    };
+    setPendingCheckout(target);
+    setCheckoutPhase("amount_confirm");
+  }
+
   async function startPrePinCheck(
     cfg: Partial<PendingCheckout> & {
       emergencyOverride?: boolean;
@@ -369,7 +472,6 @@ export const ConsumerSurface: React.FC<Props> = ({
     setError(null);
     setSettledReceipt(null);
     setSafeExitScreen(null);
-    setPinPadOpen(false);
     setPinDigits("");
     setAttractorNote("");
     setComprehensionPassed(false);
@@ -378,25 +480,25 @@ export const ConsumerSurface: React.FC<Props> = ({
     setCosignStatus(null);
     setCosignRequestId(null);
 
-    const effectiveVpa = (cfg.payeeVpa ?? payeeVpa).trim();
-    const savedMatch = wallet?.saved_contacts.find(
-      (c) => c.vpa.toLowerCase() === effectiveVpa.toLowerCase()
-    );
+    const effectiveVpa = (cfg.payeeVpa ?? pendingCheckout?.payeeVpa ?? payeeVpa).trim();
+    const resolved = resolveRecipientTarget(effectiveVpa);
 
     const target: PendingCheckout = {
-      payeeName: cfg.payeeName ?? (savedMatch?.name || effectiveVpa.split("@")[0]),
+      payeeName: cfg.payeeName ?? pendingCheckout?.payeeName ?? resolved.payeeName,
+      bankingName: cfg.bankingName ?? pendingCheckout?.bankingName ?? resolved.bankingName,
       payeeVpa: effectiveVpa,
-      amountInr: cfg.amountInr ?? Number(amountInr),
-      bankCode: cfg.bankCode ?? bankCode,
-      channel: cfg.channel ?? channel,
-      direction: cfg.direction ?? direction,
-      isNewPayee: cfg.isNewPayee ?? (savedMatch ? savedMatch.is_new_payee : true),
-      isCollectRequest: cfg.isCollectRequest ?? false,
-      qrFromGallery: cfg.qrFromGallery ?? false,
-      isAutoPayMandate: cfg.isAutoPayMandate ?? false,
-      mandateMaxAmountInr: cfg.mandateMaxAmountInr ?? 0,
-      isVerifiedEssentialMcc: cfg.isVerifiedEssentialMcc ?? (savedMatch ? savedMatch.is_verified_essential_mcc : false),
-      remark: cfg.remark ?? remark,
+      amountInr: cfg.amountInr ?? pendingCheckout?.amountInr ?? Number(amountInr),
+      bankCode: cfg.bankCode ?? pendingCheckout?.bankCode ?? bankCode,
+      channel: cfg.channel ?? pendingCheckout?.channel ?? channel,
+      direction: cfg.direction ?? pendingCheckout?.direction ?? direction,
+      isNewPayee: cfg.isNewPayee ?? pendingCheckout?.isNewPayee ?? resolved.isNewPayee,
+      isCollectRequest: cfg.isCollectRequest ?? pendingCheckout?.isCollectRequest ?? false,
+      qrFromGallery: cfg.qrFromGallery ?? pendingCheckout?.qrFromGallery ?? false,
+      isAutoPayMandate: cfg.isAutoPayMandate ?? pendingCheckout?.isAutoPayMandate ?? false,
+      mandateMaxAmountInr: cfg.mandateMaxAmountInr ?? pendingCheckout?.mandateMaxAmountInr ?? 0,
+      isVerifiedEssentialMcc:
+        cfg.isVerifiedEssentialMcc ?? pendingCheckout?.isVerifiedEssentialMcc ?? resolved.isVerifiedEssentialMcc,
+      remark: cfg.remark ?? pendingCheckout?.remark ?? remark,
     };
     setPendingCheckout(target);
 
@@ -442,10 +544,10 @@ export const ConsumerSurface: React.FC<Props> = ({
       const v = res.pakka_verdict;
       if (v) {
         if (v.action === "FAST_LANE") {
-          playPakkaChime("SAFE");
           setVoiceNote("");
-          setPinPadOpen(true);
+          setCheckoutPhase("upi_pin");
         } else {
+          setCheckoutPhase("pakka_guard");
           playPakkaChime(v.risk_tier === "HIGH" ? "HIGH" : "MEDIUM");
           if (v.risk_tier === "HIGH") {
             setVoiceNote(speakVernacular(`${v.vernacular_headline}. ${v.vernacular_message}`).note);
@@ -474,36 +576,48 @@ export const ConsumerSurface: React.FC<Props> = ({
     if (!pendingCheckout) return;
     setPinSubmitting(true);
     setError(null);
+    setCheckoutPhase("processing");
     try {
-      const settled = await postExecuteWalletPayment({
-        sender_id: "consumer_demo_01",
-        bank_code: pendingCheckout.bankCode,
-        direction: pendingCheckout.direction,
-        channel: pendingCheckout.channel,
-        sim_date: simDate,
-        payee_name: pendingCheckout.payeeName,
-        payee_vpa: pendingCheckout.payeeVpa,
-        amount_inr: pendingCheckout.amountInr,
-        is_new_payee: pendingCheckout.isNewPayee,
-        is_autopay_mandate: pendingCheckout.isAutoPayMandate,
-        mandate_max_amount_inr: pendingCheckout.mandateMaxAmountInr,
-        remark: pendingCheckout.remark,
-        pin: pinDigits,
-      });
+      const minAnimDelay = new Promise((resolve) => window.setTimeout(resolve, 850));
+      const [settled] = await Promise.all([
+        postExecuteWalletPayment({
+          sender_id: "consumer_demo_01",
+          bank_code: pendingCheckout.bankCode,
+          direction: pendingCheckout.direction,
+          channel: pendingCheckout.channel,
+          sim_date: simDate,
+          payee_name: pendingCheckout.payeeName,
+          payee_vpa: pendingCheckout.payeeVpa,
+          amount_inr: pendingCheckout.amountInr,
+          is_new_payee: pendingCheckout.isNewPayee,
+          is_autopay_mandate: pendingCheckout.isAutoPayMandate,
+          mandate_max_amount_inr: pendingCheckout.mandateMaxAmountInr,
+          remark: pendingCheckout.remark,
+          pin: pinDigits,
+        }),
+        minAnimDelay,
+      ]);
       onWalletUpdated(settled.wallet);
-      setPinPadOpen(false);
       setPinDigits("");
       setLastRes(null);
       setSettledReceipt({
         utr: settled.receipt.utr,
         payeeName: settled.receipt.payee_name,
+        bankingName: pendingCheckout.bankingName,
         payeeVpa: settled.receipt.payee_vpa,
         amountInr: settled.receipt.amount_inr,
         smsDelivered: settled.receipt.sms_delivered,
         balanceAfter: settled.wallet.balance_inr,
+        timestampLabel: new Date().toLocaleTimeString("en-IN", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
       });
+      playSuccessChime();
+      setCheckoutPhase("success");
     } catch (err) {
       setError(err instanceof Error ? err.message : "UPI PIN confirmation failed.");
+      setCheckoutPhase("upi_pin");
     } finally {
       setPinSubmitting(false);
     }
@@ -524,7 +638,7 @@ export const ConsumerSurface: React.FC<Props> = ({
     if (res.wallet) {
       onWalletUpdated(res.wallet);
     }
-    setPinPadOpen(false);
+    setCheckoutPhase("idle");
     setLastRes(null);
     setSafeExitScreen({ title: res.screen_title, subtitle: res.subtitle_hi });
   }
@@ -845,43 +959,6 @@ export const ConsumerSurface: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Settled Payment Confirmation Banner */}
-      {settledReceipt && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-5 shadow-sm">
-          <div className="flex items-center gap-3">
-            <CheckCircle2 className="h-7 w-7 text-emerald-700" />
-            <div>
-              <div className="text-base font-extrabold text-emerald-900">
-                Payment Successful - ₹{formatInr(settledReceipt.amountInr)} to {settledReceipt.payeeName}
-              </div>
-              <div className="font-mono text-xs text-emerald-800">
-                UTR: {settledReceipt.utr} | Avl Bal: ₹{formatInr(settledReceipt.balanceAfter)} | Bank SMS:{" "}
-                {settledReceipt.smsDelivered ? "Delivered" : "Suppressed (Bank Policy <= Rs.500)"}
-              </div>
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setSettledReceipt(null);
-                onTabChange("passbook");
-              }}
-              className="rounded-lg bg-pakka-navy px-3.5 py-2 text-xs font-bold text-white"
-            >
-              View in Passbook
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettledReceipt(null)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-pakka-ink"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Safe-Exit Pause Confirmation Card */}
       {safeExitScreen && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-pakka-calmBlue bg-sky-50 p-5 shadow-sm">
@@ -961,42 +1038,48 @@ export const ConsumerSurface: React.FC<Props> = ({
         {activeTab === "pay" && (
           <div className="space-y-4">
             {/* Radio Pill Switcher */}
-            <div className="flex flex-wrap items-center gap-6 text-xs font-bold">
-              <label className="flex cursor-pointer items-center gap-2 text-pakka-ink">
-                <input
-                  type="radio"
-                  checked={transferSubMode === "vpa"}
-                  onChange={() => setTransferSubMode("vpa")}
-                  className="accent-pakka-cyan"
-                />
-                To UPI ID / Mobile
-              </label>
-              <label className="flex cursor-pointer items-center gap-2 text-pakka-ink">
-                <input
-                  type="radio"
-                  checked={transferSubMode === "bills"}
-                  onChange={() => {
-                    setTransferSubMode("bills");
-                    setPayeeName("Apollo Hospitals ER");
-                    setPayeeVpa("apollo.er@hdfcbank");
-                    setAmountInr(18000);
-                  }}
-                  className="accent-pakka-cyan"
-                />
-                Verified Bills &amp; Hospitals
-              </label>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className={`flex flex-wrap items-center gap-6 font-bold ${seniorEase ? "text-sm" : "text-xs"}`}>
+                <label className="flex cursor-pointer items-center gap-2 text-pakka-ink">
+                  <input
+                    type="radio"
+                    checked={transferSubMode === "mobile"}
+                    onChange={() => setTransferSubMode("mobile")}
+                    className="accent-pakka-cyan"
+                  />
+                  To Mobile / Contact
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-pakka-ink">
+                  <input
+                    type="radio"
+                    checked={transferSubMode === "vpa"}
+                    onChange={() => setTransferSubMode("vpa")}
+                    className="accent-pakka-cyan"
+                  />
+                  To UPI ID
+                </label>
+              </div>
+              {seniorEase && (
+                <span className="rounded-full bg-sky-50 border border-sky-200 px-3 py-1 text-xs font-extrabold text-pakka-navy">
+                  Senior Ease Active: High Contrast &amp; Hindi Clarity
+                </span>
+              )}
             </div>
 
             {/* Bordered Multi-Column Horizontal Transfer Strip */}
             <div className="grid grid-cols-1 divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
               {/* From Account */}
               <div className="px-4 py-3 lg:col-span-3">
-                <div className="text-[11px] font-semibold text-slate-500">From Account</div>
+                <div className={`${seniorEase ? "text-xs" : "text-[11px]"} font-semibold text-slate-500`}>
+                  From Account
+                </div>
                 <div className="mt-0.5 flex items-center justify-between gap-1">
                   <select
                     value={bankCode}
                     onChange={(e) => onBankCodeChange(e.target.value as PaymentIntentPayload["bank_code"])}
-                    className="w-full appearance-none bg-transparent text-sm font-extrabold text-pakka-navy focus:outline-none"
+                    className={`w-full appearance-none bg-transparent font-extrabold text-pakka-navy focus:outline-none ${
+                      seniorEase ? "text-base" : "text-sm"
+                    }`}
                   >
                     <option value="HDFC">HDFC ..4821 (₹{formatInr(displayBalance)})</option>
                     <option value="ICICI">ICICI ..7319 (₹{formatInr(displayBalance)})</option>
@@ -1007,25 +1090,34 @@ export const ConsumerSurface: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Pay To */}
+              {/* Pay To (Mobile / Contact / UPI ID) */}
               <div className="px-4 py-3 lg:col-span-3">
-                <div className="text-[11px] font-semibold text-slate-500">Pay To (UPI ID)</div>
+                <div className={`${seniorEase ? "text-xs" : "text-[11px]"} font-semibold text-slate-500`}>
+                  {transferSubMode === "mobile" ? "Recipient Mobile / Name / UPI ID" : "Pay To (UPI ID)"}
+                </div>
                 <input
-                  value={payeeVpa}
+                  value={recipientQuery}
                   onPaste={() => setVpaPasted(true)}
                   onChange={(e) => {
                     recordKeystrokeCadence();
-                    setPayeeVpa(e.target.value);
-                    setPayeeName(e.target.value.split("@")[0]);
+                    const q = e.target.value;
+                    setRecipientQuery(q);
+                    const matched = resolveRecipientTarget(q);
+                    setPayeeVpa(matched.payeeVpa);
+                    setPayeeName(matched.payeeName);
                   }}
-                  placeholder="name@bank"
-                  className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-pakka-ink focus:outline-none"
+                  placeholder={transferSubMode === "mobile" ? "9811554433 or name@bank" : "name@bank"}
+                  className={`mt-0.5 w-full bg-transparent font-mono font-bold text-pakka-ink focus:outline-none ${
+                    seniorEase ? "text-base" : "text-sm"
+                  }`}
                 />
               </div>
 
               {/* Amount */}
               <div className="px-4 py-3 lg:col-span-2">
-                <div className="text-[11px] font-semibold text-slate-500">Amount (₹)</div>
+                <div className={`${seniorEase ? "text-xs" : "text-[11px]"} font-semibold text-slate-500`}>
+                  Amount (₹)
+                </div>
                 <input
                   type="number"
                   value={amountInr}
@@ -1034,13 +1126,17 @@ export const ConsumerSurface: React.FC<Props> = ({
                     setAmountEditCount((c) => c + 1);
                     setAmountInr(Number(e.target.value));
                   }}
-                  className="mt-0.5 w-full bg-transparent font-mono text-sm font-extrabold text-pakka-navy focus:outline-none"
+                  className={`mt-0.5 w-full bg-transparent font-mono font-extrabold text-pakka-navy focus:outline-none ${
+                    seniorEase ? "text-lg" : "text-sm"
+                  }`}
                 />
               </div>
 
               {/* Note */}
               <div className="px-4 py-3 lg:col-span-2">
-                <div className="text-[11px] font-semibold text-slate-500">Note (Optional)</div>
+                <div className={`${seniorEase ? "text-xs" : "text-[11px]"} font-semibold text-slate-500`}>
+                  Note (Optional)
+                </div>
                 <input
                   value={remark}
                   onChange={(e) => {
@@ -1048,7 +1144,9 @@ export const ConsumerSurface: React.FC<Props> = ({
                     setRemark(e.target.value);
                   }}
                   placeholder="Add remark"
-                  className="mt-0.5 w-full bg-transparent text-sm text-pakka-ink focus:outline-none"
+                  className={`mt-0.5 w-full bg-transparent text-pakka-ink focus:outline-none ${
+                    seniorEase ? "text-base" : "text-sm"
+                  }`}
                 />
               </div>
 
@@ -1057,15 +1155,17 @@ export const ConsumerSurface: React.FC<Props> = ({
                 <button
                   type="button"
                   disabled={loading}
-                  onClick={() => void startPrePinCheck({})}
-                  className="w-full rounded-xl bg-pakka-cyan py-3 text-sm font-extrabold text-white shadow-sm transition hover:opacity-95 disabled:opacity-50"
+                  onClick={() => openCheckoutSheet({})}
+                  className={`w-full rounded-xl bg-pakka-cyan font-extrabold text-white shadow-sm transition hover:opacity-95 disabled:opacity-50 ${
+                    seniorEase ? "py-3.5 text-base" : "py-3 text-sm"
+                  }`}
                 >
-                  {loading ? "Checking..." : "Pay Securely"}
+                  {loading ? "Checking..." : "Proceed to Pay"}
                 </button>
               </div>
             </div>
 
-            {/* Bottom Quick Pay Strip */}
+            {/* Bottom Quick Pay Strip (4 Contacts) */}
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-600">
                 <span>Quick Pay</span>
@@ -1076,7 +1176,8 @@ export const ConsumerSurface: React.FC<Props> = ({
               <div className="flex flex-wrap gap-2.5">
                 {[
                   {
-                    name: "Gupta Kirana",
+                    name: "Gupta Kirana Store",
+                    bankingName: "RAMESH GUPTA KIRANA",
                     vpa: "gupta.kirana@okhdfcbank",
                     amt: 180,
                     tag: "Saved Merchant",
@@ -1084,7 +1185,8 @@ export const ConsumerSurface: React.FC<Props> = ({
                     mcc: false,
                   },
                   {
-                    name: "Apollo Hospital ER",
+                    name: "Apollo Hospitals ER",
+                    bankingName: "APOLLO HOSPITALS ENTERPRISE LTD",
                     vpa: "apollo.er@hdfcbank",
                     amt: 18000,
                     tag: "Verified Hospital",
@@ -1092,7 +1194,17 @@ export const ConsumerSurface: React.FC<Props> = ({
                     mcc: true,
                   },
                   {
-                    name: "Metro Electricity",
+                    name: "Rohan Sharma (Son)",
+                    bankingName: "ROHAN SHARMA",
+                    vpa: "rohan.sharma@pthdfc",
+                    amt: 2000,
+                    tag: "Family",
+                    isNew: false,
+                    mcc: false,
+                  },
+                  {
+                    name: "Metro Electricity Board",
+                    bankingName: "BSES RAJDHANI POWER LIMITED",
                     vpa: "bses.bill@okaxis",
                     amt: 2450,
                     tag: "Utility Bill",
@@ -1106,12 +1218,24 @@ export const ConsumerSurface: React.FC<Props> = ({
                     onClick={() => {
                       setPayeeName(c.name);
                       setPayeeVpa(c.vpa);
+                      setRecipientQuery(c.vpa);
                       setAmountInr(c.amt);
                       setRemark("");
+                      openCheckoutSheet({
+                        payeeName: c.name,
+                        bankingName: c.bankingName,
+                        payeeVpa: c.vpa,
+                        amountInr: c.amt,
+                        isNewPayee: c.isNew,
+                        isVerifiedEssentialMcc: c.mcc,
+                        remark: "",
+                      });
                     }}
-                    className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-left transition hover:border-pakka-cyan"
+                    className={`rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-left transition hover:border-pakka-cyan ${
+                      seniorEase ? "text-sm" : ""
+                    }`}
                   >
-                    <div className="text-xs font-bold text-pakka-ink">
+                    <div className={`${seniorEase ? "text-sm" : "text-xs"} font-bold text-pakka-ink`}>
                       {c.name} <span className="font-mono text-pakka-navy">₹{formatInr(c.amt)}</span>
                     </div>
                     <div className="text-[10px] text-slate-500">{c.tag}</div>
@@ -1204,8 +1328,9 @@ export const ConsumerSurface: React.FC<Props> = ({
                   type="button"
                   disabled={loading}
                   onClick={() =>
-                    void startPrePinCheck({
+                    openCheckoutSheet({
                       payeeName: decodedPrefill.payeeName,
+                      bankingName: decodedPrefill.payeeName.toUpperCase(),
                       payeeVpa: decodedPrefill.payeeVpa,
                       amountInr: decodedPrefill.amountInr,
                       isNewPayee: decodedPrefill.isNewPayee,
@@ -1568,79 +1693,376 @@ export const ConsumerSurface: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* NATIVE MODAL 1: 6-DIGIT UPI PIN PAD */}
-      {pinPadOpen && pendingCheckout && (
+      {/* NATIVE MODAL 1: AUTHENTIC 6-STEP PAYTM UPI CHECKOUT FLOW */}
+      {checkoutPhase === "amount_confirm" && pendingCheckout && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  NPCI UPI PIN Authentication
-                </div>
-                <div className="text-sm font-extrabold text-pakka-navy">
-                  {pendingCheckout.payeeName} (₹{formatInr(pendingCheckout.amountInr)})
-                </div>
+          <div className="w-full max-w-[420px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+            {/* Top NPCI / UPI Banner */}
+            <div className="flex items-center justify-between border-b border-slate-200 bg-[#F5F7FA] px-5 py-3">
+              <div className="flex items-center gap-1 text-sm font-extrabold">
+                <span className="text-[#002970]">Paytm</span>
+                <span className="text-[#00BAF2]">pakka</span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPinPadOpen(false);
-                  setPinDigits("");
-                }}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <div className="text-right leading-tight">
+                  <div className="text-[10px] font-extrabold tracking-wider text-[#002970]">
+                    UPI · UNIFIED PAYMENTS INTERFACE
+                  </div>
+                  <div className="text-[9px] font-semibold text-slate-500">Powered by NPCI</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCheckoutPhase("idle")}
+                  className="rounded-full p-1 text-slate-400 hover:bg-slate-200/70"
+                  aria-label="Close checkout"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
-            <div className="flex justify-center gap-2.5 py-1">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl border font-mono text-lg font-bold ${
-                    idx < pinDigits.length
-                      ? "border-pakka-navy bg-sky-50 text-pakka-navy"
-                      : "border-slate-200 bg-slate-50 text-slate-400"
+            <div className="space-y-4 p-6 text-center">
+              {/* Circular Payee Avatar + Verified Banking Name */}
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#002970] text-lg font-extrabold text-white shadow-sm">
+                {pendingCheckout.payeeName
+                  .split(" ")
+                  .slice(0, 2)
+                  .map((w) => w[0] || "")
+                  .join("")
+                  .toUpperCase()}
+              </div>
+              <div>
+                <div className={`${seniorEase ? "text-xl" : "text-base"} font-extrabold text-[#101828]`}>
+                  Paying {pendingCheckout.payeeName}
+                </div>
+                <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[#00B976]" />
+                  <span>Banking Name: {pendingCheckout.bankingName}</span>
+                </div>
+                <div className="mt-1 font-mono text-xs text-slate-500">{pendingCheckout.payeeVpa}</div>
+              </div>
+
+              {/* Oversized Editable Rupee Amount */}
+              <div className="rounded-2xl border border-slate-200 bg-[#F5F7FA] px-4 py-4">
+                <div className="flex items-center justify-center gap-1">
+                  <span className={`${seniorEase ? "text-4xl" : "text-3xl"} font-extrabold text-[#002970]`}>
+                    ₹
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={pendingCheckout.amountInr}
+                    onChange={(e) => {
+                      const nextAmt = Math.max(1, Number(e.target.value));
+                      setAmountInr(nextAmt);
+                      setAmountEditCount((c) => c + 1);
+                      setPendingCheckout((prev) => (prev ? { ...prev, amountInr: nextAmt } : prev));
+                    }}
+                    className={`w-40 bg-transparent text-center font-extrabold tabular-nums text-[#002970] focus:outline-none ${
+                      seniorEase ? "text-[44px] leading-none" : "text-4xl"
+                    }`}
+                  />
+                </div>
+                {seniorEase && (
+                  <div className="mt-2 text-sm font-extrabold text-[#D92D20]">
+                    Aapke khate se ₹{formatInr(pendingCheckout.amountInr)} katega
+                  </div>
+                )}
+              </div>
+
+              {/* Add a message pill */}
+              <div className="flex justify-center">
+                <input
+                  value={pendingCheckout.remark}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setRemark(val);
+                    setPendingCheckout((prev) => (prev ? { ...prev, remark: val } : prev));
+                  }}
+                  placeholder="Add a message (optional)"
+                  className="w-64 rounded-full border border-slate-200 bg-slate-50 px-4 py-1.5 text-center text-xs text-pakka-ink focus:border-[#00BAF2] focus:outline-none"
+                />
+              </div>
+
+              {/* Bottom Bank Strip & Pay CTA */}
+              <div className="space-y-3 border-t border-slate-100 pt-4 text-left">
+                <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                  <div>
+                    <div className="font-bold text-[#002970]">
+                      Pay from {pendingCheckout.bankCode} Bank ..4821
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Available Balance: ₹{formatInr(displayBalance)}
+                    </div>
+                  </div>
+                  <span className="rounded bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-[#00BAF2] border border-slate-200">
+                    UPI
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void startPrePinCheck(pendingCheckout)}
+                  className={`w-full rounded-2xl bg-[#00BAF2] font-extrabold text-white shadow-sm hover:opacity-95 disabled:opacity-50 ${
+                    seniorEase ? "py-4 text-lg" : "py-3.5 text-base"
                   }`}
                 >
-                  {idx < pinDigits.length ? "*" : "-"}
-                </div>
-              ))}
-            </div>
-
-            <div className="text-center font-mono text-[11px] text-slate-500">Test PIN: 123456</div>
-
-            <div className="grid grid-cols-3 gap-2">
-              {["1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "DEL"].map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => {
-                    if (k === "CLR") setPinDigits("");
-                    else if (k === "DEL") setPinDigits((d) => d.slice(0, -1));
-                    else if (pinDigits.length < 6) setPinDigits((d) => d + k);
-                  }}
-                  className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 font-mono text-sm font-bold text-pakka-ink hover:bg-slate-100"
-                >
-                  {k === "DEL" ? <Delete className="h-4 w-4" /> : k}
+                  {loading ? "Checking Safety..." : `Pay ₹${formatInr(pendingCheckout.amountInr)}`}
                 </button>
-              ))}
+              </div>
             </div>
-
-            <button
-              type="button"
-              disabled={pinDigits.length !== 6 || pinSubmitting}
-              onClick={() => void confirmPinPayment()}
-              className="w-full rounded-xl bg-pakka-navy py-3 text-sm font-extrabold text-white disabled:opacity-45"
-            >
-              {pinSubmitting ? "Completing Payment..." : "Confirm Payment"}
-            </button>
           </div>
         </div>
       )}
 
-      {/* NATIVE MODAL 2: PRE-PIN PROTECTION SHEET (CALM BLUE OR IMPERATIVE RED) */}
-      {verdict && verdict.action !== "FAST_LANE" && !pinPadOpen && !safeExitScreen && !settledReceipt && (
+      {/* STEP C: AUTHENTIC NPCI 6-DIGIT UPI PIN SCREEN */}
+      {checkoutPhase === "upi_pin" && pendingCheckout && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4">
+          <div className="w-full max-w-[420px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+            {/* Top White NPCI Bank + UPI Bar */}
+            <div className="flex items-center justify-between px-5 py-3.5 bg-white border-b border-slate-100">
+              <span className="text-sm font-extrabold text-[#002970]">
+                {pendingCheckout.bankCode} Bank
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-extrabold tracking-wider text-[#002970]">
+                  UPI
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCheckoutPhase("idle");
+                    setPinDigits("");
+                  }}
+                  className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Navy Summary Strip */}
+            <div className="flex items-center justify-between bg-[#002970] px-5 py-3 text-white">
+              <div className="truncate pr-3">
+                <div className="text-[10px] uppercase tracking-wider text-[#00BAF2] font-bold">To</div>
+                <div className={`${seniorEase ? "text-base" : "text-sm"} font-extrabold truncate`}>
+                  {pendingCheckout.payeeName}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="text-[10px] uppercase tracking-wider text-[#00BAF2] font-bold">Sending</div>
+                <div className={`${seniorEase ? "text-lg" : "text-base"} font-extrabold tabular-nums`}>
+                  ₹{formatInr(pendingCheckout.amountInr)}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="flex items-center justify-between">
+                <span className={`${seniorEase ? "text-sm" : "text-xs"} font-extrabold tracking-wider text-[#101828]`}>
+                  ENTER 6-DIGIT UPI PIN
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowPinDigits((s) => !s)}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#002970]"
+                >
+                  {showPinDigits ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  {showPinDigits ? "HIDE" : "SHOW"}
+                </button>
+              </div>
+
+              <div className="flex justify-center gap-2.5">
+                {Array.from({ length: 6 }).map((_, idx) => {
+                  const char = pinDigits[idx];
+                  const filled = idx < pinDigits.length;
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex h-12 w-11 items-center justify-center rounded-xl border-b-2 font-mono text-xl font-extrabold transition ${
+                        filled
+                          ? "border-[#002970] bg-sky-50 text-[#002970]"
+                          : "border-slate-300 bg-[#F5F7FA] text-slate-400"
+                      }`}
+                    >
+                      {filled ? (showPinDigits ? char : "•") : ""}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {error && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-center text-xs font-bold text-[#D92D20]">
+                  {error}
+                </div>
+              )}
+
+              <div className="text-center font-mono text-[11px] text-slate-400">Test PIN: 123456</div>
+
+              {/* Tactile NPCI Keypad */}
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => {
+                      if (pinDigits.length < 6) setPinDigits((p) => p + d);
+                    }}
+                    className={`flex items-center justify-center rounded-xl border border-slate-200 bg-[#F5F7FA] font-mono font-bold text-[#002970] hover:bg-slate-200/70 ${
+                      seniorEase ? "h-14 text-xl" : "h-12 text-lg"
+                    }`}
+                  >
+                    {d}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setPinDigits((p) => p.slice(0, -1))}
+                  className={`flex items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-[#002970] hover:bg-slate-200 ${
+                    seniorEase ? "h-14" : "h-12"
+                  }`}
+                  aria-label="Backspace"
+                >
+                  <Delete className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (pinDigits.length < 6) setPinDigits((p) => p + "0");
+                  }}
+                  className={`flex items-center justify-center rounded-xl border border-slate-200 bg-[#F5F7FA] font-mono font-bold text-[#002970] hover:bg-slate-200/70 ${
+                    seniorEase ? "h-14 text-xl" : "h-12 text-lg"
+                  }`}
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  disabled={pinDigits.length !== 6 || pinSubmitting}
+                  onClick={() => void confirmPinPayment()}
+                  aria-label="Submit UPI PIN"
+                  className={`flex items-center justify-center rounded-xl bg-[#00BAF2] text-white shadow-sm hover:opacity-95 disabled:opacity-40 ${
+                    seniorEase ? "h-14" : "h-12"
+                  }`}
+                >
+                  <Check className="h-6 w-6 stroke-[3]" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STEP D: ANIMATED PROCESSING GRAPHIC (~850ms) */}
+      {checkoutPhase === "processing" && pendingCheckout && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4">
+          <div className="w-full max-w-[420px] rounded-3xl border border-slate-200 bg-white p-10 text-center shadow-2xl space-y-6">
+            <div className="relative mx-auto flex h-24 w-24 items-center justify-center">
+              <span className="animate-paytm-ring absolute inset-0 rounded-full border-4 border-[#00BAF2]" />
+              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[#002970] text-white font-extrabold text-sm tracking-wider">
+                UPI
+              </div>
+            </div>
+            <div>
+              <div className="text-lg font-extrabold text-[#002970]">Processing Payment...</div>
+              <div className="mt-1 text-xs font-medium text-slate-600">
+                Contacting {pendingCheckout.bankCode} Bank via NPCI UPI for ₹
+                {formatInr(pendingCheckout.amountInr)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STEP E: ICONIC ANIMATED GREEN-TICK PAID SUCCESSFULLY SCREEN */}
+      {checkoutPhase === "success" && settledReceipt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4">
+          <div className="w-full max-w-[420px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+            <div className="bg-[#00B976] px-6 py-8 text-center text-white space-y-3">
+              <div className="animate-paytm-tick-circle mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white/20 ring-4 ring-white/40">
+                <svg className="h-11 w-11 text-white" viewBox="0 0 52 52" fill="none">
+                  <path
+                    className="animate-paytm-tick-check"
+                    d="M14 27L22 35L38 17"
+                    stroke="currentColor"
+                    strokeWidth="5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </div>
+              <div className={`${seniorEase ? "text-4xl" : "text-3xl"} font-extrabold tabular-nums`}>
+                ₹{formatInr(settledReceipt.amountInr)}
+              </div>
+              <div className={`${seniorEase ? "text-lg" : "text-base"} font-extrabold`}>
+                Paid Successfully
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="rounded-2xl border border-slate-200 bg-[#F5F7FA] p-4 space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Paid To</span>
+                  <span className="font-extrabold text-[#002970]">{settledReceipt.payeeName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Banking Name</span>
+                  <span className="font-bold text-emerald-700">{settledReceipt.bankingName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">UPI ID</span>
+                  <span className="font-mono text-pakka-ink">{settledReceipt.payeeVpa}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-200 pt-2">
+                  <span className="text-slate-500">UPI Ref No (UTR)</span>
+                  <span className="font-mono font-bold text-[#002970]">{settledReceipt.utr}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">From Account</span>
+                  <span className="font-semibold text-pakka-ink">
+                    {bankCode} Bank ..4821 · {settledReceipt.timestampLabel}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Bank SMS Alert</span>
+                  <span
+                    className={`font-bold ${
+                      settledReceipt.smsDelivered ? "text-emerald-700" : "text-amber-700"
+                    }`}
+                  >
+                    {settledReceipt.smsDelivered
+                      ? "Bank SMS Sent"
+                      : "Silent SMS Window: Protected in Passbook"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCheckoutPhase("idle");
+                    onTabChange("passbook");
+                  }}
+                  className="rounded-xl border border-slate-300 bg-white py-3 text-xs font-extrabold text-[#002970] hover:bg-slate-50"
+                >
+                  View Passbook
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCheckoutPhase("idle")}
+                  className="rounded-xl bg-[#00BAF2] py-3 text-xs font-extrabold text-white hover:opacity-95"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STEP B: PRE-PIN PROTECTION SHEET (CALM BLUE OR IMPERATIVE RED) */}
+      {checkoutPhase === "pakka_guard" && verdict && verdict.action !== "FAST_LANE" && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
           <div
             className={`w-full max-w-lg space-y-3 rounded-2xl border-2 p-6 shadow-2xl ${
@@ -1658,7 +2080,7 @@ export const ConsumerSurface: React.FC<Props> = ({
                 )}
                 <div>
                   <div
-                    className={`text-base font-extrabold leading-snug ${
+                    className={`${seniorEase ? "text-xl" : "text-base"} font-extrabold leading-snug ${
                       verdict.risk_tier === "HIGH" ? "text-pakka-red" : "text-pakka-navy"
                     }`}
                   >
@@ -1671,7 +2093,10 @@ export const ConsumerSurface: React.FC<Props> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setLastRes(null)}
+                onClick={() => {
+                  setCheckoutPhase("idle");
+                  setLastRes(null);
+                }}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />
@@ -1684,7 +2109,9 @@ export const ConsumerSurface: React.FC<Props> = ({
               </div>
             )}
 
-            <p className="text-sm font-medium leading-relaxed text-pakka-ink">{verdict.vernacular_message}</p>
+            <p className={`${seniorEase ? "text-base" : "text-sm"} font-medium leading-relaxed text-pakka-ink`}>
+              {verdict.vernacular_message}
+            </p>
 
             {/* Voice + Collapsible Plain Hindi TreeSHAP Explanation */}
             <div className="flex flex-wrap items-center gap-2">
@@ -1711,7 +2138,7 @@ export const ConsumerSurface: React.FC<Props> = ({
             </div>
 
             {showWhyStopped && verdict.local_explanation?.plain_hindi_reasons && (
-              <ul className="list-disc space-y-1 rounded-xl border border-slate-200 bg-[#F5F7FA] p-3 pl-6 text-xs font-medium text-pakka-ink">
+              <ul className={`list-disc space-y-1 rounded-xl border border-slate-200 bg-[#F5F7FA] p-3 pl-6 font-medium text-pakka-ink ${seniorEase ? "text-sm" : "text-xs"}`}>
                 {verdict.local_explanation.plain_hindi_reasons.map((r) => (
                   <li key={r}>{r}</li>
                 ))}
@@ -1732,6 +2159,7 @@ export const ConsumerSurface: React.FC<Props> = ({
                 onClick={() => {
                   setSelectedUtrs(debitedTxns.slice(0, 2).map((t) => t.utr));
                   setClaimMode("passbook");
+                  setCheckoutPhase("idle");
                   setLastRes(null);
                   onTabChange("passbook");
                 }}
@@ -1830,7 +2258,7 @@ export const ConsumerSurface: React.FC<Props> = ({
               {verdict.risk_tier === "HIGH" && (!verdict.polymorphic_attractor || comprehensionPassed) && (
                 <button
                   type="button"
-                  onClick={() => setPinPadOpen(true)}
+                  onClick={() => setCheckoutPhase("upi_pin")}
                   className="ml-auto rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-bold text-pakka-red hover:bg-red-100"
                 >
                   I understand, continue to UPI PIN

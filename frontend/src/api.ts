@@ -88,6 +88,12 @@ export interface PakkaVerdict {
     capped_exposure_inr: number;
     dispute_cost_inr: number;
   };
+  pipeline_trace?: Array<{
+    stage: string;
+    status: string;
+    latency_ms: number;
+    detail: string;
+  }>;
   local_explanation?: {
     base_log_odds: number;
     all_contribs_sum?: number;
@@ -130,7 +136,9 @@ export async function postEvaluate(payload: PaymentIntentPayload): Promise<Evalu
 
 export interface SavedContact {
   name: string;
+  mobile?: string;
   vpa: string;
+  banking_name?: string;
   is_new_payee: boolean;
   is_verified_essential_mcc: boolean;
   default_amount_inr: number;

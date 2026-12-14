@@ -20,7 +20,9 @@ BANK_ACCOUNT_META: dict[str, dict[str, str]] = {
 DEFAULT_SAVED_CONTACTS: list[dict[str, Any]] = [
     {
         "name": "Gupta Kirana Store",
+        "mobile": "9811204512",
         "vpa": "gupta.kirana@okhdfcbank",
+        "banking_name": "RAMESH GUPTA KIRANA",
         "is_new_payee": False,
         "is_verified_essential_mcc": False,
         "default_amount_inr": 180.0,
@@ -28,18 +30,32 @@ DEFAULT_SAVED_CONTACTS: list[dict[str, Any]] = [
     },
     {
         "name": "Apollo Hospitals ER",
+        "mobile": "9810998877",
         "vpa": "apollo.er@hdfcbank",
+        "banking_name": "APOLLO HOSPITALS ENTERPRISE LTD",
         "is_new_payee": True,
         "is_verified_essential_mcc": True,
         "default_amount_inr": 18000.0,
         "tag": "Verified Essential",
     },
     {
+        "name": "Rohan Sharma (Son)",
+        "mobile": "9811554433",
+        "vpa": "rohan.sharma@pthdfc",
+        "banking_name": "ROHAN SHARMA",
+        "is_new_payee": False,
+        "is_verified_essential_mcc": False,
+        "default_amount_inr": 2000.0,
+        "tag": "Family",
+    },
+    {
         "name": "Metro Electricity Board",
+        "mobile": "9810001122",
         "vpa": "bses.bill@okaxis",
+        "banking_name": "BSES RAJDHANI POWER LIMITED",
         "is_new_payee": False,
         "is_verified_essential_mcc": True,
-        "default_amount_inr": 1450.0,
+        "default_amount_inr": 2450.0,
         "tag": "Utility Bill",
     },
 ]

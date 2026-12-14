@@ -8,3 +8,56 @@
     color: #102A43;
   }
 }
+
+@keyframes paytm-processing-ring {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.22);
+    opacity: 0.12;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+@keyframes paytm-tick-circle {
+  0% {
+    transform: scale(0.75);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes paytm-tick-check {
+  0% {
+    stroke-dashoffset: 60;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-paytm-ring {
+  animation: paytm-processing-ring 1.15s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-paytm-tick-circle {
+  animation: paytm-tick-circle 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-paytm-tick-check {
+  stroke-dasharray: 60;
+  stroke-dashoffset: 60;
+  animation: paytm-tick-check 0.45s 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

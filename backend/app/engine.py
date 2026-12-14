@@ -467,6 +467,7 @@ class PakkaEngine:
                 self.semantic_dedup[bucket_key] = now_ts
 
         injection_detected = detect_prompt_injection(req.remark)
+        t_stage0_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
         if req.benchmark_mode:
             small_count = 1 if (req.amount_inr <= 500 and req.is_new_payee) else 0
@@ -594,11 +595,14 @@ class PakkaEngine:
         fallback_render_ms = round((time.perf_counter() - t_fallback_start) * 1000.0, 3)
 
         larc_info = self.conformal_rc.larc_value_index(prob, req.amount_inr)
+        t_stage1_ms = round((time.perf_counter() - t0) * 1000.0 - t_stage0_ms, 3)
+        t_stage2_start = time.perf_counter()
         local_explanation = (
             self.explainer.explain_transaction(features, self.calibration.get("feature_names", []))
             if (not req.benchmark_mode and (action != "FAST_LANE" or req.amount_inr >= 5000))
             else None
         )
+        t_stage2_ms = round((time.perf_counter() - t_stage2_start) * 1000.0, 3)
 
         in_process_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if not req.benchmark_mode:
@@ -608,6 +612,39 @@ class PakkaEngine:
                 latency_ms=in_process_ms,
                 prob=prob,
             )
+
+        pipeline_trace = [
+            {
+                "stage": "Stage 0: URI & Tier-0 Hygiene",
+                "status": "FLAGGED" if injection_detected else "CLEAN",
+                "latency_ms": t_stage0_ms,
+                "detail": "Injection blocked & raw text dropped" if injection_detected else "Dual dedupe + Zero-PII strip",
+            },
+            {
+                "stage": "Stage 1: ONNX + LARC Hot Gate",
+                "status": action,
+                "latency_ms": max(t_stage1_ms, 0.01),
+                "detail": f"s={round(prob, 4)} vs tau={round(threshold, 4)} | g={larc_info['larc_monetary_index']}",
+            },
+            {
+                "stage": "Stage 2: TreeSHAP & Guard",
+                "status": phrasing_source,
+                "latency_ms": t_stage2_ms,
+                "detail": "Exact C++ SHAP computed" if local_explanation else "Fast-lane skipped SHAP",
+            },
+            {
+                "stage": "Stage 3: Pre-PIN Decision",
+                "status": "PAUSED" if action == "COGNITIVE_PAUSE_15S" else ("NUDGED" if action == "SOFT_NUDGE" else "READY_FOR_PIN"),
+                "latency_ms": fallback_render_ms,
+                "detail": "NPCI PIN pad gated before entry" if action != "FAST_LANE" else "Zero-friction NPCI PIN handoff",
+            },
+            {
+                "stage": "Stage 4: Merkle & Drift Hook",
+                "status": "SKIPPED_BENCH" if req.benchmark_mode else "QUEUED_ASYNC",
+                "latency_ms": 0.0,
+                "detail": "Background SQLite WAL + 10-bin PSI + Page-Hinkley",
+            },
+        ]
 
         return {
             "pakka_verdict": {
@@ -622,6 +659,7 @@ class PakkaEngine:
                 "exposure_cap_breached": larc_info["exposure_cap_breached"],
                 "larc_detail": larc_info,
                 "local_explanation": local_explanation,
+                "pipeline_trace": pipeline_trace,
                 "reason_codes": reason_codes,
                 "proto_scores": {
                     "pass_through_mule": proto_sims[0],

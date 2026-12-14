@@ -512,6 +512,62 @@ export const RiskOpsConsole: React.FC<Props> = ({
       {/* 2. ONNX, TREESHAP & ZERO-PII WIRE-TAP */}
       {section === "egress" && (
         <div className="space-y-4">
+          {/* Live 5-Stage Pipeline Trace Bar */}
+          <div className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-pakka-navy">
+                Live 5-Stage Pre-PIN Pipeline Trace
+              </span>
+              <span className="font-mono text-[11px] text-pakka-muted">
+                {verdict ? `Total Hot Gate: ${verdict.in_process_latency_ms}ms (Budget <15ms p95)` : "Awaiting live checkout"}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+              {(verdict?.pipeline_trace || [
+                { stage: "Stage 0: URI & Tier-0", status: "IDLE", latency_ms: 0, detail: "Zero-PII + Dedupe" },
+                { stage: "Stage 1: ONNX + LARC", status: "IDLE", latency_ms: 0, detail: "Quantized GBDT" },
+                { stage: "Stage 2: TreeSHAP", status: "IDLE", latency_ms: 0, detail: "C++ Log-Odds" },
+                { stage: "Stage 3: Pre-PIN Gate", status: "IDLE", latency_ms: 0, detail: "NPCI PIN Handoff" },
+                { stage: "Stage 4: Merkle + Drift", status: "IDLE", latency_ms: 0, detail: "WAL + PSI + PH" },
+              ]).map((step) => {
+                const isAlert =
+                  step.status === "PAUSED" ||
+                  step.status === "COGNITIVE_PAUSE_15S" ||
+                  step.status === "FLAGGED";
+                const isOk =
+                  step.status === "CLEAN" ||
+                  step.status === "FAST_LANE" ||
+                  step.status === "READY_FOR_PIN" ||
+                  step.status === "QUEUED_ASYNC";
+                return (
+                  <div
+                    key={step.stage}
+                    className={`rounded-lg border p-2.5 text-[11px] ${
+                      isAlert
+                        ? "border-red-300 bg-red-50/70"
+                        : isOk
+                          ? "border-emerald-200 bg-white"
+                          : "border-slate-200 bg-white"
+                    }`}
+                  >
+                    <div className="font-bold text-pakka-navy truncate">{step.stage}</div>
+                    <div className="mt-1 flex items-center justify-between font-mono text-[10px]">
+                      <span
+                        className={`font-bold ${
+                          isAlert ? "text-pakka-red" : isOk ? "text-emerald-700" : "text-slate-600"
+                        }`}
+                      >
+                        {step.status}
+                      </span>
+                      <span className="text-slate-500">{step.latency_ms}ms</span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[10px] text-slate-500">{step.detail}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-pakka-muted">
               Outbound System-2 Payload (Enum-Only Wire-Tap)

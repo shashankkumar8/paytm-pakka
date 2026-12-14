@@ -89,6 +89,7 @@ export default function App() {
   const [surface, setSurface] = useState<"consumer" | "ops">("consumer");
   const [consumerMode, setConsumerMode] = useState<"consumer" | "business">("consumer");
   const [consumerTab, setConsumerTab] = useState<ConsumerTab>("pay");
+  const [seniorEase, setSeniorEase] = useState<boolean>(false);
 
   // Core account & policy context
   const [simDate, setSimDate] = useState<string>("2027-01-02");
@@ -498,7 +499,7 @@ export default function App() {
       {/* Authentic paytm.com Sticky White Navbar */}
       <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200/80 shadow-[0_1px_2px_rgba(16,24,40,0.03)]">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
-          {/* Left: Paytm <heart> UPI Lockup */}
+          {/* Left: Paytm <red-heart> UPI Lockup */}
           <button
             type="button"
             onClick={() => {
@@ -512,7 +513,7 @@ export default function App() {
               Paytm
             </span>
             <svg
-              className="w-4 h-4 text-[#00BAF2]"
+              className="w-4 h-4 text-[#D92D20]"
               viewBox="0 0 24 24"
               fill="currentColor"
               aria-hidden="true"
@@ -587,24 +588,35 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setSurface("consumer");
-                setConsumerMode("consumer");
-                setConsumerTab("passbook");
-              }}
-              className="py-1 hover:text-[#002970] transition-colors"
+              onClick={() => setSurface("ops")}
+              className={`py-1 transition-colors ${
+                surface === "ops" ? "text-[#00BAF2]" : "hover:text-[#002970]"
+              }`}
             >
               Paytm Protect
             </button>
           </nav>
 
-          {/* Right Controls: Family Guard, Risk & MRM Ops toggle, Account Pill */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Right Controls: Senior Ease, Family Guard, Risk Ops toggle, Account Pill */}
+          <div className="flex items-center gap-2 shrink-0">
             {!health && (
               <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800">
                 API Offline
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => setSeniorEase((s) => !s)}
+              aria-pressed={seniorEase}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${
+                seniorEase
+                  ? "bg-[#002970] text-white border-[#002970]"
+                  : "bg-white text-[#002970] border-slate-200 hover:border-[#00BAF2]"
+              }`}
+              title="Toggle Senior-First High-Contrast Large Text Mode"
+            >
+              Senior Ease{seniorEase ? ": ON" : ""}
+            </button>
             <a
               href="/?mode=family"
               target="_blank"
@@ -613,17 +625,15 @@ export default function App() {
             >
               Family Guard
             </a>
-            <button
-              type="button"
-              onClick={() => setSurface(surface === "consumer" ? "ops" : "consumer")}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${
-                surface === "ops"
-                  ? "bg-[#00BAF2] text-white border-[#00BAF2]"
-                  : "bg-white text-[#002970] border-slate-200 hover:border-[#002970]"
-              }`}
-            >
-              {surface === "ops" ? "Consumer App" : "Risk Ops"}
-            </button>
+            {surface === "ops" && (
+              <button
+                type="button"
+                onClick={() => setSurface("consumer")}
+                className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#00BAF2] text-white border border-[#00BAF2]"
+              >
+                Consumer App
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setAccountDrawerOpen(true)}
@@ -663,6 +673,7 @@ export default function App() {
             onVerdict={(res) => setLastResponse(res)}
             onClaimGenerated={(pack) => setLatestSignedPack(pack)}
             sandboxSignal={sandboxSignal}
+            seniorEase={seniorEase}
           />
         ) : (
           <div className="max-w-7xl mx-auto px-4 sm:px-6">
