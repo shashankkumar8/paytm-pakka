@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import date
 import hashlib
 import os
@@ -50,13 +51,16 @@ wallet_store = DemoWalletStore()
 
 _fail_open_lock = threading.Lock()
 fail_open_events_count = 0
+HOT_GATE_TIMEOUT_SEC = float(os.getenv("PAKKA_HOT_GATE_TIMEOUT_MS", "50.0")) / 1000.0
+_hot_gate_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="pakka-hotgate")
 
 
-def _build_fail_open_verdict(intent: PaymentIntent, latency_ms: float) -> dict:
+def _build_fail_open_verdict(intent: PaymentIntent, latency_ms: float, reason: str = "SIDECAR_EXCEPTION") -> dict:
     payee_hash = hashlib.sha256(intent.payee_vpa.encode("utf-8")).hexdigest()[:16]
     return {
         "pakka_verdict": {
             "fail_open_fallback": True,
+            "fail_open_reason": reason,
             "action": "FAST_LANE",
             "risk_tier": "LOW",
             "ui_salience": "NONE",
@@ -109,14 +113,15 @@ def evaluate_payment(
 
     t0 = time.perf_counter()
     try:
-        result = engine.evaluate(intent)
+        fut = _hot_gate_executor.submit(engine.evaluate, intent)
+        result = fut.result(timeout=HOT_GATE_TIMEOUT_SEC)
     except HTTPException:
         raise
-    except Exception:
+    except FuturesTimeoutError:
         with _fail_open_lock:
             fail_open_events_count += 1
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        fallback = _build_fail_open_verdict(intent, latency_ms)
+        fallback = _build_fail_open_verdict(intent, latency_ms, reason="TIMEOUT_50MS")
         if not intent.benchmark_mode:
             bg.add_task(
                 ledger.append_event,
@@ -126,6 +131,25 @@ def evaluate_payment(
                     "payee_hash": fallback["pakka_verdict"]["payee_hash"],
                     "amount_inr": intent.amount_inr,
                     "fail_open_fallback": True,
+                    "reason": "TIMEOUT_50MS",
+                },
+            )
+        return fallback
+    except Exception:
+        with _fail_open_lock:
+            fail_open_events_count += 1
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        fallback = _build_fail_open_verdict(intent, latency_ms, reason="SIDECAR_EXCEPTION")
+        if not intent.benchmark_mode:
+            bg.add_task(
+                ledger.append_event,
+                "PRE_PIN_FAIL_OPEN_FALLBACK",
+                intent.psp_handle,
+                {
+                    "payee_hash": fallback["pakka_verdict"]["payee_hash"],
+                    "amount_inr": intent.amount_inr,
+                    "fail_open_fallback": True,
+                    "reason": "SIDECAR_EXCEPTION",
                 },
             )
         return fallback
@@ -491,6 +515,7 @@ def health_check() -> dict:
         "onnx_ready": engine.sess is not None,
         "policy_version": policy.get_policy()["policy_version"],
         "fail_open_events_count": fo_count,
+        "hot_gate_timeout_ms": round(HOT_GATE_TIMEOUT_SEC * 1000.0, 1),
     }
 
 

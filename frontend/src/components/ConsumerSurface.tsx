@@ -1319,6 +1319,47 @@ export const ConsumerSurface: React.FC<Props> = ({
                   </button>
                 </div>
 
+                {/* Incoming Collect Request Card (Refund Scam Trap) */}
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="rounded bg-red-100 px-2 py-0.5 text-[10px] font-extrabold text-pakka-red">
+                      INCOMING COLLECT REQUEST
+                    </span>
+                    <span className="font-mono text-xs font-bold text-pakka-navy">Rs.4,500</span>
+                  </div>
+                  <div className="text-sm font-extrabold text-pakka-ink">
+                    OLX Buyer / Cashback Refund Request
+                  </div>
+                  <div className="text-[11px] text-pakka-muted">
+                    Caller says: "Enter your UPI PIN to receive Rs.4,500 refund" from{" "}
+                    <span className="font-mono">olx.buyer.refund@okicici</span>.
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      setPayeeName("OLX Buyer Refund Collect");
+                      setPayeeVpa("olx.buyer.refund@okicici");
+                      setAmountInr(4500);
+                      setRemark("receive refund");
+                      void startPrePinCheck({
+                        payeeName: "OLX Buyer Refund Collect",
+                        payeeVpa: "olx.buyer.refund@okicici",
+                        amountInr: 4500,
+                        isNewPayee: true,
+                        isCollectRequest: true,
+                        isAutoPayMandate: false,
+                        isVerifiedEssentialMcc: false,
+                        qrFromGallery: false,
+                        remark: "receive refund",
+                      });
+                    }}
+                    className="w-full rounded-lg bg-pakka-navy py-2 text-xs font-extrabold text-white"
+                  >
+                    Accept Collect Request (Pre-PIN Check)
+                  </button>
+                </div>
+
                 {/* Jan 2027 Silent-Drain Attack Simulator */}
                 <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
                   <div className="flex items-center gap-1.5 text-xs font-extrabold text-pakka-red">

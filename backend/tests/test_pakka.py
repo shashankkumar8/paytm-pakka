@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import json
 from pathlib import Path
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -618,3 +619,32 @@ def test_27_passbook_utrs_bundle_into_verified_ed25519_claim_pack() -> None:
     pack = claim_res.json()
     assert pack["separate_rail_statuses"]["rail_1_bank_complaint"]["small_value_scheme_eligible"] is True
     assert verify_signed_evidence_pack(pack)["status"] == "PACK_VERIFIED"
+
+
+def test_28_fail_open_enforces_50ms_hard_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _slow(_intent):
+        time.sleep(0.15)
+        return {"pakka_verdict": {"action": "COGNITIVE_PAUSE_15S"}}
+
+    monkeypatch.setattr(engine, "evaluate", _slow)
+    t0 = time.perf_counter()
+    res = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "timeout-50ms-28",
+            "sender_id": "u_to_28",
+            "payee_vpa": "kirana@okhdfcbank",
+            "amount_inr": 250.0,
+            "benchmark_mode": True,
+        },
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert res.status_code == 200
+    verdict = res.json()["pakka_verdict"]
+    assert verdict["action"] == "FAST_LANE"
+    assert verdict["fail_open_fallback"] is True
+    assert verdict["fail_open_reason"] == "TIMEOUT_50MS"
+    assert elapsed_ms < 120.0
+    health = client.get("/api/v1/health").json()
+    assert health["hot_gate_timeout_ms"] == 50.0
+    assert health["fail_open_events_count"] >= 1

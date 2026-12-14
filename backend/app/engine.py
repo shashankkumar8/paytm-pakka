@@ -474,6 +474,7 @@ class PakkaEngine:
 
         return {
             "pakka_verdict": {
+                "fail_open_fallback": False,
                 "action": action,
                 "risk_tier": risk_tier,
                 "ui_salience": ui_salience,

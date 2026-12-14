@@ -151,6 +151,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
             <span className="font-mono font-semibold text-pakka-ink">
               {publicKeyHex ? `${publicKeyHex.slice(0, 28)}...` : "loading..."}
             </span>{" "}
+            | <span className="font-mono">Hot-Gate Hard Deadline: <strong className="text-pakka-ink">50ms</strong></span>{" "}
             | <span className="font-mono">fail_open_events_count: <strong className="text-pakka-ink">{liveFailOpenCount}</strong></span>
           </p>
         </div>
