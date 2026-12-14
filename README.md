@@ -7,11 +7,11 @@
 ![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-LightGBM%20Quantized-005CED?style=flat-square)
 ![React 18](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=002E6E)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
-![Pytest 46 Adversarial Passed](https://img.shields.io/badge/Pytest-46%20Adversarial%20Passed-16A34A?style=flat-square&logo=pytest&logoColor=white)
+![Pytest 50 Adversarial Passed](https://img.shields.io/badge/Pytest-50%20Adversarial%20Passed-16A34A?style=flat-square&logo=pytest&logoColor=white)
 ![Ed25519 + SHA-256 WAL](https://img.shields.io/badge/Integrity-Ed25519%20%2B%20SHA--256%20WAL-0F172A?style=flat-square)
 ![Paytm Light #00BAF2](https://img.shields.io/badge/Theme-Paytm%20Light%20%2300BAF2-00BAF2?style=flat-square&logoColor=white)
 
-Paytm Pakka is a fail-open, three-stage pre-PIN UPI trust layer and 5-calendar-day fraud-recovery copilot designed to attach inside Paytm's consumer UPI checkout, UPI AutoPay mandate registration, and dispute workflows. It addresses the January 2027 small-value SMS cutoff (RBI June 24, 2026 Directions), deceptive AutoPay trial traps, live coercion scams, and multi-UTR 5-day claim bundling without adding latency to 98%+ of legitimate payments.
+Paytm Pakka is a fail-open, three-stage pre-PIN UPI trust layer, **Programmable Hold-to-Settle ("Reversible UPI") Lien Vault with Autonomous Mule Auto-Abort**, and 5-calendar-day fraud-recovery copilot designed to attach inside Paytm's consumer UPI checkout, UPI AutoPay mandate registration, and dispute workflows. Grounded in RBI June 24, 2026 Directions (`RBI/2026-27/167`), RBI Nov 23, 2026 Draft Para 76FQ exclusions, NPCI UPI Reserve Pay (`NPCI/UPI/OC-228/2025-26`, Purpose Code 77), RBI Dec 10, 2026 RAAI (`RBI/2026-27/327`), BSA 2023 Section 63(4), and DPDP Rules 2025, it neutralizes the Jan 2027 silent-SMS cutoff, AutoPay trial traps, and live coercion scams without adding latency to 98%+ of legitimate payments.
 
 > **Honest Runtime Boundary:** This repository is a **100% local, offline RFC prototype**. ML metrics and conformal thresholds are calibrated on a **synthetic 40,000-row UPI-style split** (`50% train / 25% calibration / 25% test`); there are **no live connections** to NPCI UPI switches (`valadd`), Paytm production APIs, partner banks, 1930 / NCRP, or HDFC ERGO. Ephemeral Ed25519 signing keys are generated in-memory unless `PAKKA_ED25519_PRIVATE_KEY_HEX` is set, and production threshold tuning requires a 14-day Shadow Mode rollout.
 
@@ -22,8 +22,8 @@ Paytm Pakka is a fail-open, three-stage pre-PIN UPI trust layer and 5-calendar-d
 | Surface / Endpoint | Local URL | Purpose | Verification Source |
 | :--- | :--- | :--- | :--- |
 | Consumer & Risk Ops UI | `http://localhost:5173` | Authentic Paytm-light React + Tailwind v3 UI (`/?mode=family` for Family Guard) | `npm run build` (`tsc && vite build`) |
-| FastAPI Prototype Server | `http://127.0.0.1:8000` | Unified server (serves compiled `frontend/dist` SPA in production + Pre-PIN Hot Gate, forensics, TreeSHAP, IPCW, Merkle WAL, PDF) | `pytest -v` (`46 passed`) |
-| Interactive OpenAPI Docs | `http://127.0.0.1:8000/docs` | Swagger UI for all 45 REST endpoints | FastAPI OpenAPI schema |
+| FastAPI Prototype Server | `http://127.0.0.1:8000` | Unified server (serves compiled `frontend/dist` SPA in production + Hold-to-Settle Vault, Pre-PIN Hot Gate, forensics, TreeSHAP, IPCW, Merkle WAL, PDF) | `pytest -v` (`50 passed`) |
+| Interactive OpenAPI Docs | `http://127.0.0.1:8000/docs` | Swagger UI for all 50 REST endpoints | FastAPI OpenAPI schema |
 | Health & Readiness Probe | `http://127.0.0.1:8000/api/v1/health` | Verifies ONNX load, live policy version, 50ms timeout config, and fail-open count | Frontend 10s health poller |
 
 ---
@@ -152,7 +152,7 @@ All model metrics below were produced by running `python scripts\train_export_on
 | Batch ONNX Inference Avg Latency | `0.0029 ms` / txn | `< 15 ms` p95 end-to-end Hot Gate | `train_export_onnx.py` + `test_09` |
 | 10-Bin Training-Quantile PSI Baseline | `0.0988` to `0.10185` per bin | Balanced `~0.10` across all 10 quantile bins | `train_export_onnx.py` + `test_15` |
 | ONNX Numerical Parity vs. LightGBM | Exact match (`rtol=1e-4, atol=1e-5`) | Zero conversion drift | `train_export_onnx.py` |
-| Adversarial Pytest Suite | `46 passed, 1 warning in 22.36s` | 46/46 green (RBI math, UPI & ELA forensics, TreeSHAP, LARC+IPCW, Page-Hinkley, ProtoCP, Merkle O(log N), BSA PDF, DPDP, Pakka Parivar, SPA isolation) | `pytest -v` (`test_01` - `test_46`) |
+| Adversarial Pytest Suite | `50 passed, 1 warning in 15.88s` | 50/50 green (Hold-to-Settle recall, autonomous mule auto-abort, coercion telemetry, RBI math, UPI & ELA forensics, TreeSHAP, LARC+IPCW, Page-Hinkley, ProtoCP, Merkle O(log N), BSA PDF, DPDP, Pakka Parivar, SPA isolation) | `pytest -v` (`test_01` - `test_50`) |
 | Frontend TypeScript + Vite Build | Exit code `0` | Zero TypeScript, Vite, or Tailwind v3 errors | `npm run build` |
 
 ---
@@ -163,7 +163,7 @@ The frontend (`frontend/src/App.tsx`) enforces a clean role separation between e
 
 | Surface | Component | Responsibility & Boundaries |
 | :--- | :--- | :--- |
-| **Consumer & Business** | `frontend/src/components/ConsumerSurface.tsx` + `frontend/src/components/PaytmBrandLogo.tsx` + `frontend/src/App.tsx` | Pixel-faithful `paytm.com` sticky navbar (`Paytm [red heart] UPI [saffron/green chevrons]`), working hover/click dropdowns (`Recharge & Bills`, 2-col `Payments & Services`, `Paytm for Business`, `Paytm Protect`), live **`Paytm Pakka: ON/OFF`** Shield Toggle, `Senior Ease` accessibility toggle, `#002970` Navy Sub-Header Icon Bar for Recharges & Bills, `Automatic Payments` showcase, `HDFC ..4821` Account & QR Login modal (`paytm_login` QR + 4-dot pulse loader + Bank SMS Inbox + Panic Switch), Native 6-Step Paytm UPI Checkout (NPCI/UPI Banner amount confirmation with verified banking name -> synchronous Pakka Pre-PIN Guard -> tactile 6-digit NPCI UPI PIN keypad -> animated processing pulse -> animated `#00B976` green-tick `Paid Successfully` receipt + chime), `/?mode=family` Pakka Parivar zero-balance co-sign, `jsQR` + webcam QR scanner, Business `Din Pakka Karo` PIL ELA fake-screenshot detector, ReportLab 2-page RBI Annex II(1) + BSA Sec 63(4) PDF claim generator, collapsible Paytm footer with thick `#00BAF2` bar, and discreet `Ctrl+Shift+S` Presenter Sandbox Drawer. Displays **zero** ML probabilities, TreeSHAP scores, PSI charts, or JSON internals. |
+| **Consumer & Business** | `frontend/src/components/ConsumerSurface.tsx` + `frontend/src/lib/coercionTelemetry.ts` + `frontend/src/components/PaytmBrandLogo.tsx` + `frontend/src/App.tsx` | Pixel-faithful `paytm.com` sticky navbar (`Paytm [red heart] UPI [saffron/green chevrons]`), working hover/click dropdowns, live **`Paytm Pakka: ON/OFF`** Shield Toggle, `Senior Ease` toggle, RAM-only `useCoercionTelemetry()` hook (`keystroke_flight_cv`, `paste_to_pay_ms`, `app_switch_count`, `amount_edit_count`), **Active Hold-to-Settle Reversible Lien Banner** with live ticking countdown, 1-tap `Recall Now (Rs.0 Loss)` & autonomous mule-convergence auto-abort status, Native 6-Step Paytm UPI Checkout (NPCI/UPI Banner -> Pre-PIN Guard / Reversible Vault route -> tactile 6-digit NPCI PIN keypad -> processing ring -> `#00B976` green-tick `Paid Successfully` OR `#D97706` `Protected Hold Active`), `HDFC ..4821` Account & QR Login modal, `/?mode=family` Pakka Parivar guardian recall/release console, `jsQR` + webcam QR scanner, Business `Din Pakka Karo` PIL ELA fake-screenshot detector, ReportLab 2-page RBI Annex II(1) + BSA Sec 63(4) PDF claim generator, collapsible Paytm footer, and discreet `Ctrl+Shift+S` Presenter Sandbox Drawer. Displays **zero** ML probabilities, TreeSHAP scores, PSI charts, or JSON internals. |
 | **Risk Ops Console** | `frontend/src/components/RiskOpsConsole.tsx` | 7 internal governance tabs: (1) **Live TPAP Stream (SSE)** (`/api/v1/ops/live-stream` real-time telemetry), (2) **ONNX, TreeSHAP & Zero-PII** (Live 5-Stage Pre-PIN Pipeline Trace Bar, `OutboundLLMPayload`, C++ TreeSHAP log-odds + counterfactual recourse, LARC monetary index, 50ms fail-open guard, RAAI Kill-Switch, 3-state circuit breaker), (3) **ProtoCP Mule Graph & URI Forensics** (offline SVG NetworkX ego-graph + 4D behavioral vector + UPI 2.0 URI inspector), (4) **Quantile PSI, IPCW & Benchmark** (10-bin PSI + Page-Hinkley sequential drift + 20-day Progressive IPCW vs Naive simulator + 500-req isolated benchmark), (5) **Red-Team & Wrapper Arena** (6-vector red-team matrix + LLM-wrapper failure arena + RAAI Model Card), (6) **Ed25519 & Merkle Audit** (`Upload Signed Pack JSON`, `Verify Offline`, Merkle `O(log N)` inclusion proof verifier, `Tamper 1 Row`, `Reset Chain`), and (7) **Atomic Bank Policy** (maker-checker JSON hot reload). |
 
 ---
@@ -243,55 +243,60 @@ python scripts\stress_benchmark.py
 
 ---
 
-## Complete 45-Endpoint API Reference
+## Complete 50-Endpoint API Reference
 
 | # | Method | Path | Purpose |
 | :--- | :--- | :--- | :--- |
-| 1 | `POST` | `/api/v1/evaluate` | Synchronous Pre-PIN Hot Gate with 50ms hard fail-open timeout guard, TreeSHAP attribution, and LARC monetary index |
-| 2 | `POST` | `/api/v1/upi/inspect-uri` | Deterministic UPI 2.0 deep-link (`upi://pay`, `upi://mandate`) forensic inspector (unsigned QR, brand spoof, hidden mandate) |
-| 3 | `GET` | `/api/v1/upi/sample-qr/{preset}` | Generates real scannable PNG QR codes (`safe_kirana`, `gallery_refund_spoof`, `hidden_autopay_mandate`) via ReportLab |
-| 4 | `GET` | `/api/v1/merchant/sample-receipt/{kind}` | Generates genuine or ELA-forged FakePay sample UPI receipt PNGs for Din Pakka Karo testing |
-| 5 | `POST` | `/api/v1/merchant/verify-screenshot` | Merchant Din Pakka Karo check combining passbook UTR verification with PIL Error Level Analysis (ELA) and EXIF inspection |
-| 6 | `GET` | `/api/v1/wallet/state` | Returns stateful demo wallet balance, saved contacts, passbook, SMS inbox, active mandates, and silent-window summary |
-| 7 | `POST` | `/api/v1/wallet/execute-payment` | Validates 6-digit UPI PIN and balance, settles debit/credit with 12-digit UTR, enforces bank SMS policy, and feeds 15-min rolling small-txn detector |
-| 8 | `POST` | `/api/v1/wallet/simulate-silent-probes` | Executes 2 real Rs.499 new-payee debits into passbook and rolling detector (0 Bank SMS on Jan 2, 2027) so debit #3 triggers `SILENT_MICRO_DRAIN` |
-| 9 | `POST` | `/api/v1/wallet/reset` | Resets demo wallet balance (Rs.62,450.00), passbook, SMS inbox, mandates, panic switch, and transient engine state |
-| 10 | `POST` | `/api/v1/wallet/panic-switch/{enabled}` | Toggles client-side outbound emergency debit Stop-Switch while permitting incoming credits |
-| 11 | `POST` | `/api/v1/wallet/trusted-contact` | Links a Pakka Parivar guardian enforcing distinct mobile validation and zero balance visibility |
-| 12 | `GET` | `/api/v1/wallet/cosign/pending` | Polls pending Pakka Parivar co-sign request without exposing owner balance |
-| 13 | `POST` | `/api/v1/wallet/cosign/request` | Creates a high-risk Pakka Parivar pre-PIN co-sign request |
-| 14 | `POST` | `/api/v1/wallet/cosign/resolve` | Records guardian `APPROVE` or `REJECT` decision |
-| 15 | `POST` | `/api/v1/mandate/revoke` | Revokes asymmetric AutoPay mandate pre-debit, updates wallet mandates, and appends SHA-256 `payee_hash` receipt to SQLite WAL |
-| 16 | `POST` | `/api/v1/safe-exit` | Records user-initiated Safe-Exit Pause in SQLite WAL (and optional `PROTECTED_ZERO_LOSS` passbook entry) without calling NPCI switch |
-| 17 | `GET` | `/api/v1/policy` | Returns current hot-reloadable bank SMS cutoff rules and maker-checker audit log |
-| 18 | `POST` | `/api/v1/policy/update` | Atomically updates bank SMS cutoff rule after two-person maker-checker validation |
-| 19 | `POST` | `/api/v1/claims/rbi-2027` | Computes RBI June 24, 2026 multi-UTR Tri-Rail pack, appends SHA-256 ledger event, signs via Ed25519 |
-| 20 | `POST` | `/api/v1/claims/verify-offline` | Server-side public-key verification helper for Ed25519 signed claim packs |
-| 21 | `POST` | `/api/v1/claims/legal-dossier` | Returns structured RBI Annex II(1) + BSA Sec 63(4) legal dossier JSON with Merkle proof |
-| 22 | `POST` | `/api/v1/claims/legal-dossier.pdf` | Renders downloadable 2-page ReportLab PDF dossier with embedded scannable verification QR |
-| 23 | `GET` | `/api/v1/dpdp/consents` | Returns DPDP Rules 2025 Rule 3 itemized consent ledger and optional retention counts |
-| 24 | `POST` | `/api/v1/dpdp/consents/update` | Updates granular non-mandatory DPDP consent toggles |
-| 25 | `POST` | `/api/v1/dpdp/erase-optional` | Erases optional advisory logs under DPDP Rule 14 while preserving immutable statutory audit ledger |
-| 26 | `POST` | `/api/v1/ops/run-benchmark` | Runs isolated concurrent throughput benchmark (`benchmark_mode=True`) and proves zero DB/MRM pollution |
-| 27 | `GET` | `/api/v1/ops/mrm-drift-demo` | Computes 10-bin training-quantile PSI + Page-Hinkley sequential alert on 300 synthetic festival-shifted scores without mutating live MRM |
-| 28 | `GET` | `/api/v1/ops/conformal-ipcw-sim` | Runs 20-day delayed-feedback comparison proving Progressive IPCW (`1/G_hat(delta)`) stabilizes budget overshoot vs Naive feedback |
-| 29 | `GET` | `/api/v1/ops/graph-ego/{payee_vpa}` | Exports DPDP-anonymized NetworkX temporal ego-graph (`nodes`, `edges`, `behavioral_vector_4d`, ProtoCP similarities/thresholds) |
-| 30 | `GET` | `/api/v1/ops/live-stream` | Server-Sent Events (SSE) stream publishing live sanitized Pre-PIN evaluation telemetry |
-| 31 | `GET` | `/api/v1/ops/raai-model-card` | Exposes RBI RAAI December 2026 transparency, fairness parity, and human-handoff model card |
-| 32 | `GET` | `/api/v1/ops/wrapper-arena` | Runs live head-to-head comparison showing standalone Pakka engines vs zero-tool LLM prompt wrapper failure modes |
-| 33 | `GET` | `/api/v1/ops/public-key` | Exposes active Ed25519 `public_key_hex` for client-side offline pack verification |
-| 34 | `POST` | `/api/v1/ops/kill-switch/{enabled}` | Toggles independent RAAI Kill-Switch (`true`/`false`) forcing `<5ms` deterministic template phrasing |
-| 35 | `POST` | `/api/v1/ops/circuit-breaker/simulate-fault` | Records synthetic System-2 LLM fault to trip 3-state circuit breaker |
-| 36 | `POST` | `/api/v1/ops/circuit-breaker/reset` | Resets System-2 circuit breaker back to `CLOSED` |
-| 37 | `GET` | `/api/v1/ops/red-team-matrix` | Executes 6 adversarial scenarios (silent drain, AutoPay, gallery QR, collect refund, coercion, homoglyph injection) |
-| 38 | `GET` | `/api/v1/ops/mrm-snapshot` | Returns calibration parity metrics and live rolling window MRM stats + Page-Hinkley + 10-bin PSI detail |
-| 39 | `GET` | `/api/v1/ops/benchmark` | Returns full `crc_calibration.json` calibration summary loaded by `PakkaEngine` |
-| 40 | `GET` | `/api/v1/health` | Health probe reporting `status`, `onnx_ready`, active `policy_version`, `hot_gate_timeout_ms`, and `fail_open_events_count` |
-| 41 | `GET` | `/api/v1/audit/verify` | Walks entire `sakshya_events` SQLite WAL table to verify unbroken SHA-256 hash chain |
-| 42 | `GET` | `/api/v1/audit/merkle-root` | Returns current binary SHA-256 Merkle root, leaf count, depth, and `latest_event_id` |
-| 43 | `GET` | `/api/v1/audit/merkle-proof/{event_id}` | Returns `O(log N)` Merkle sibling inclusion proof for a specific `sakshya_events` row |
-| 44 | `POST` | `/api/v1/audit/demo-tamper` | Mutates latest SQLite WAL row payload in place to demonstrate tamper detection |
-| 45 | `POST` | `/api/v1/audit/reset-demo` | Clears `sakshya_events` inside `BEGIN IMMEDIATE` transaction for clean demo restarts |
+| 1 | `POST` | `/api/v1/evaluate` | Synchronous Pre-PIN Hot Gate with 50ms hard fail-open timeout guard, behavioral coercion stress score, Hold-to-Settle recommendation, TreeSHAP, and LARC monetary index |
+| 2 | `POST` | `/api/v1/vault/reserve-payment` | Validates 6-digit PIN & balance, moves funds into `reserved_lien_inr`, creates cryptographic `RESERVED_HOLD` lease (`77_RISK_HOLD`), and logs to SQLite WAL |
+| 3 | `POST` | `/api/v1/vault/recall/{lease_id}` | 1-tap instant user or family recall returning 100% of held lien to Available Balance (`Rs.0` loss) |
+| 4 | `POST` | `/api/v1/vault/release-now/{lease_id}` | Releases clean Hold-to-Settle lease immediately to final UTR settlement & Bank SMS policy check |
+| 5 | `POST` | `/api/v1/vault/simulate-mule-convergence/{lease_id}` | Injects live mule-ring burst edges onto held payee VPA and triggers autonomous background `AUTO_ABORTED_MULE_CONVERGENCE` refund |
+| 6 | `GET` | `/api/v1/vault/holds` | Runs active hold tick (mule abort + expiry check) and returns active/resolved settlement leases |
+| 7 | `POST` | `/api/v1/upi/inspect-uri` | Deterministic UPI 2.0 deep-link (`upi://pay`, `upi://mandate`) forensic inspector (unsigned QR, brand spoof, hidden mandate) |
+| 8 | `GET` | `/api/v1/upi/sample-qr/{preset}` | Generates real scannable PNG QR codes (`safe_kirana`, `gallery_refund_spoof`, `hidden_autopay_mandate`, `paytm_login`) via ReportLab |
+| 9 | `GET` | `/api/v1/merchant/sample-receipt/{kind}` | Generates genuine or ELA-forged FakePay sample UPI receipt PNGs for Din Pakka Karo testing |
+| 10 | `POST` | `/api/v1/merchant/verify-screenshot` | Merchant Din Pakka Karo check combining passbook UTR verification with PIL Error Level Analysis (ELA) and EXIF inspection |
+| 11 | `GET` | `/api/v1/wallet/state` | Returns stateful wallet balance, `reserved_lien_inr`, active holds, saved contacts, passbook, SMS inbox, and active mandates |
+| 12 | `POST` | `/api/v1/wallet/execute-payment` | Validates 6-digit UPI PIN and balance, settles debit/credit with 12-digit UTR, enforces bank SMS policy, and feeds 15-min rolling small-txn detector |
+| 13 | `POST` | `/api/v1/wallet/simulate-silent-probes` | Executes 2 real Rs.499 new-payee debits into passbook and rolling detector (0 Bank SMS on Jan 2, 2027) so debit #3 triggers `SILENT_MICRO_DRAIN` |
+| 14 | `POST` | `/api/v1/wallet/reset` | Resets demo wallet balance (Rs.62,450.00), reserved liens, active holds, passbook, SMS inbox, mandates, panic switch, and transient engine state |
+| 15 | `POST` | `/api/v1/wallet/panic-switch/{enabled}` | Toggles client-side outbound emergency debit Stop-Switch while permitting incoming credits |
+| 16 | `POST` | `/api/v1/wallet/trusted-contact` | Links a Pakka Parivar guardian enforcing distinct mobile validation and zero balance visibility |
+| 17 | `GET` | `/api/v1/wallet/cosign/pending` | Polls pending Pakka Parivar co-sign request without exposing owner balance |
+| 18 | `POST` | `/api/v1/wallet/cosign/request` | Creates a high-risk Pakka Parivar pre-PIN co-sign request |
+| 19 | `POST` | `/api/v1/wallet/cosign/resolve` | Records guardian `APPROVE` or `REJECT` decision and recalls/releases linked Hold-to-Settle leases |
+| 20 | `POST` | `/api/v1/mandate/revoke` | Revokes asymmetric AutoPay mandate pre-debit, updates wallet mandates, and appends SHA-256 `payee_hash` receipt to SQLite WAL |
+| 21 | `POST` | `/api/v1/safe-exit` | Records user-initiated Safe-Exit Pause in SQLite WAL (and optional `PROTECTED_ZERO_LOSS` passbook entry) without calling NPCI switch |
+| 22 | `GET` | `/api/v1/policy` | Returns current hot-reloadable bank SMS cutoff rules and maker-checker audit log |
+| 23 | `POST` | `/api/v1/policy/update` | Atomically updates bank SMS cutoff rule after two-person maker-checker validation |
+| 24 | `POST` | `/api/v1/claims/rbi-2027` | Computes RBI June 24, 2026 multi-UTR Tri-Rail pack, appends SHA-256 ledger event, signs via Ed25519 |
+| 25 | `POST` | `/api/v1/claims/verify-offline` | Server-side public-key verification helper for Ed25519 signed claim packs |
+| 26 | `POST` | `/api/v1/claims/legal-dossier` | Returns structured RBI Annex II(1) + BSA Sec 63(4) legal dossier JSON with Merkle proof |
+| 27 | `POST` | `/api/v1/claims/legal-dossier.pdf` | Renders downloadable 2-page ReportLab PDF dossier with embedded scannable verification QR |
+| 28 | `GET` | `/api/v1/dpdp/consents` | Returns DPDP Rules 2025 Rule 3 itemized consent ledger and optional retention counts |
+| 29 | `POST` | `/api/v1/dpdp/consents/update` | Updates granular non-mandatory DPDP consent toggles |
+| 30 | `POST` | `/api/v1/dpdp/erase-optional` | Erases optional advisory logs under DPDP Rule 14 while preserving immutable statutory audit ledger |
+| 31 | `POST` | `/api/v1/ops/run-benchmark` | Runs isolated concurrent throughput benchmark (`benchmark_mode=True`) and proves zero DB/MRM pollution |
+| 32 | `GET` | `/api/v1/ops/mrm-drift-demo` | Computes 10-bin training-quantile PSI + Page-Hinkley sequential alert on 300 synthetic festival-shifted scores without mutating live MRM |
+| 33 | `GET` | `/api/v1/ops/conformal-ipcw-sim` | Runs 20-day delayed-feedback comparison proving Progressive IPCW (`1/G_hat(delta)`) stabilizes budget overshoot vs Naive feedback |
+| 34 | `GET` | `/api/v1/ops/graph-ego/{payee_vpa}` | Exports DPDP-anonymized NetworkX temporal ego-graph (`nodes`, `edges`, `behavioral_vector_4d`, ProtoCP similarities/thresholds) |
+| 35 | `GET` | `/api/v1/ops/live-stream` | Server-Sent Events (SSE) stream publishing live sanitized Pre-PIN evaluation telemetry |
+| 36 | `GET` | `/api/v1/ops/raai-model-card` | Exposes RBI RAAI December 2026 transparency, fairness parity, and human-handoff model card |
+| 37 | `GET` | `/api/v1/ops/wrapper-arena` | Runs live head-to-head comparison showing standalone Pakka engines vs zero-tool LLM prompt wrapper failure modes |
+| 38 | `GET` | `/api/v1/ops/public-key` | Exposes active Ed25519 `public_key_hex` for client-side offline pack verification |
+| 39 | `POST` | `/api/v1/ops/kill-switch/{enabled}` | Toggles independent RAAI Kill-Switch (`true`/`false`) forcing `<5ms` deterministic template phrasing |
+| 40 | `POST` | `/api/v1/ops/circuit-breaker/simulate-fault` | Records synthetic System-2 LLM fault to trip 3-state circuit breaker |
+| 41 | `POST` | `/api/v1/ops/circuit-breaker/reset` | Resets System-2 circuit breaker back to `CLOSED` |
+| 42 | `GET` | `/api/v1/ops/red-team-matrix` | Executes 6 adversarial scenarios (silent drain, AutoPay, gallery QR, collect refund, coercion, homoglyph injection) |
+| 43 | `GET` | `/api/v1/ops/mrm-snapshot` | Returns calibration parity metrics and live rolling window MRM stats + Page-Hinkley + 10-bin PSI detail |
+| 44 | `GET` | `/api/v1/ops/benchmark` | Returns full `crc_calibration.json` calibration summary loaded by `PakkaEngine` |
+| 45 | `GET` | `/api/v1/health` | Health probe reporting `status`, `onnx_ready`, active `policy_version`, `hot_gate_timeout_ms`, and `fail_open_events_count` |
+| 46 | `GET` | `/api/v1/audit/verify` | Walks entire `sakshya_events` SQLite WAL table to verify unbroken SHA-256 hash chain |
+| 47 | `GET` | `/api/v1/audit/merkle-root` | Returns current binary SHA-256 Merkle root, leaf count, depth, and `latest_event_id` |
+| 48 | `GET` | `/api/v1/audit/merkle-proof/{event_id}` | Returns `O(log N)` Merkle sibling inclusion proof for a specific `sakshya_events` row |
+| 49 | `POST` | `/api/v1/audit/demo-tamper` | Mutates latest SQLite WAL row payload in place to demonstrate tamper detection |
+| 50 | `POST` | `/api/v1/audit/reset-demo` | Clears `sakshya_events` inside `BEGIN IMMEDIATE` transaction for clean demo restarts |
 
 ---
 
@@ -301,6 +306,6 @@ python scripts\stress_benchmark.py
 |---|---|
 | **Project** | Paytm Pakka (v2.0) - Pre-PIN UPI Trust Layer & 5-Day Recovery Copilot |
 | **Event & Track** | Paytm Build for India AI Hackathon (Gurugram Edition) - Theme 7: Cross-Cutting Plays |
-| **Verification Baseline** | 46/46 adversarial pytest cases passing; TypeScript + Vite production build verified |
+| **Verification Baseline** | 50/50 adversarial pytest cases passing; TypeScript + Vite production build verified |
 
 **Regulatory & Trademark Disclaimer:** This repository is an independent technical RFC prototype prepared for hackathon evaluation and is not an official product, endorsement, or production release of One97 Communications Limited (Paytm), NPCI, RBI, or HDFC ERGO. All statutory estimates follow RBI Directions of June 24, 2026 (effective January 1, 2027) as non-binding user documentation aids; references to RBI's November 23, 2026 draft safeguards note that rules are not yet final, and AI governance controls align voluntarily with RBI's December 2026 Model Risk Management and Responsible AI guidance. All third-party names and handles belong to their respective owners.
