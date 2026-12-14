@@ -3,19 +3,24 @@ import { ChevronDown, ChevronRight, Plus, Minus, Shield, ShieldCheck, User } fro
 import {
   apiUrl,
   EvaluateResponse,
+  HoldLease,
   PaymentIntentPayload,
   WalletState,
   getDpdpConsents,
   getHealth,
   getPendingCosign,
   getPublicKey,
+  getVaultHolds,
   getWalletState,
   postEraseDpdpOptional,
   postEvaluate,
+  postRecallHold,
+  postReleaseHoldNow,
   postResetWallet,
   postResolveCosign,
   postSetPanicSwitch,
   postSetTrustedContact,
+  postSimulateMuleConvergence,
   postSimulateSilentProbes,
   postUpdateDpdpConsents,
   resetAuditDemo,
@@ -160,6 +165,7 @@ export default function App() {
 
   // Family Guard standalone state
   const [cosignEnv, setCosignEnv] = useState<PendingCosignEnvelope | null>(null);
+  const [familyHolds, setFamilyHolds] = useState<HoldLease[]>([]);
   const [cosignFeedback, setCosignFeedback] = useState<string | null>(null);
 
   // Trusted contact form state
@@ -223,14 +229,20 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Poll pending Pakka Parivar co-sign requests every 1s when ?mode=family is active
+  // Poll pending Pakka Parivar co-sign & active Hold-to-Settle leases every 1s when ?mode=family is active
   useEffect(() => {
     if (!isFamilyMode) return;
     let mounted = true;
     const loadCosign = async () => {
       try {
-        const res = await getPendingCosign();
-        if (mounted) setCosignEnv(res as PendingCosignEnvelope);
+        const [res, holdsRes] = await Promise.all([
+          getPendingCosign(),
+          getVaultHolds().catch(() => ({ active_holds: [] as HoldLease[] })),
+        ]);
+        if (mounted) {
+          setCosignEnv(res as PendingCosignEnvelope);
+          setFamilyHolds(holdsRes.active_holds || []);
+        }
       } catch {
         // Ignore transient poll errors
       }
@@ -242,6 +254,21 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [isFamilyMode]);
+
+  // Poll live wallet state every 1s while a Hold-to-Settle Lien is active (countdown + autonomous abort)
+  const activeHoldCount = wallet?.active_holds?.length ?? 0;
+  useEffect(() => {
+    if (isFamilyMode || activeHoldCount === 0) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const w = await getWalletState();
+        setWallet(w);
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isFamilyMode, activeHoldCount]);
 
   const openPrivacyVault = async () => {
     setDpdpModalOpen(true);
@@ -403,6 +430,30 @@ export default function App() {
     setPresenterDrawerOpen(false);
   };
 
+  const handleSimulateMuleConvergenceOnActiveHold = async () => {
+    const activeLease = wallet?.active_holds?.[0];
+    if (!activeLease) {
+      setPresenterStatus(
+        "No active Hold-to-Settle lease yet. Run Coercion Call -> Enter PIN -> Reversible Hold Vault first."
+      );
+      return;
+    }
+    setPresenterBusy(true);
+    setPresenterStatus(null);
+    try {
+      const res = await postSimulateMuleConvergence(activeLease.lease_id);
+      setWallet(res.wallet);
+      setPresenterStatus(
+        `Injected mule-ring burst on ${activeLease.payee_vpa} -> ${res.lease.status}!`
+      );
+      setPresenterDrawerOpen(false);
+    } catch (err) {
+      setPresenterStatus(err instanceof Error ? err.message : "Mule convergence simulation failed.");
+    } finally {
+      setPresenterBusy(false);
+    }
+  };
+
   const handleResetWalletAndAudit = async () => {
     setPresenterBusy(true);
     setPresenterStatus(null);
@@ -443,9 +494,30 @@ export default function App() {
     }
   };
 
+  const handleFamilyHoldRecall = async (leaseId: string) => {
+    try {
+      await postRecallHold(leaseId, "TRUSTED_FAMILY");
+      setFamilyHolds((prev) => prev.filter((h) => h.lease_id !== leaseId));
+      setCosignFeedback("Blocked & Recalled! Reserved lien funds returned 100% to owner.");
+    } catch (err) {
+      setCosignFeedback(err instanceof Error ? err.message : "Recall failed.");
+    }
+  };
+
+  const handleFamilyHoldRelease = async (leaseId: string) => {
+    try {
+      await postReleaseHoldNow(leaseId, "TRUSTED_FAMILY_APPROVE");
+      setFamilyHolds((prev) => prev.filter((h) => h.lease_id !== leaseId));
+      setCosignFeedback("Approved! Reserved payment released cleanly to final settlement.");
+    } catch (err) {
+      setCosignFeedback(err instanceof Error ? err.message : "Release failed.");
+    }
+  };
+
   // Standalone ?mode=family Guardian View
   if (isFamilyMode) {
     const pending = cosignEnv?.pending;
+    const activeHold = familyHolds[0];
     return (
       <div className="min-h-screen bg-[#F5F7FA] text-[#101828] flex flex-col">
         <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between">
@@ -483,7 +555,43 @@ export default function App() {
               Account Balance Hidden | Zero Financial Liability
             </div>
 
-            {pending && pending.status === "PENDING" ? (
+            {activeHold ? (
+              <div className="rounded-2xl border-2 border-[#D97706] bg-amber-50/40 p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="px-2 py-0.5 rounded bg-[#D97706] text-white text-[10px] font-bold uppercase tracking-wide">
+                    Active Hold-to-Settle Lien ({activeHold.remaining_seconds}s)
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500">{activeHold.lease_id}</span>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-600">Funds Held Before Settlement To</p>
+                  <p className="text-lg font-extrabold text-[#101828]">{activeHold.payee_name}</p>
+                  <p className="text-3xl font-extrabold text-[#D97706] mt-1">
+                    ₹{activeHold.amount_inr.toLocaleString("en-IN")}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white border border-amber-200 p-3 text-xs text-slate-700">
+                  <span className="font-bold text-[#D97706]">Risk Triggers: </span>
+                  {activeHold.reason_codes.join(", ") || "HIGH_RISK_HOLD"}
+                </div>
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleFamilyHoldRecall(activeHold.lease_id)}
+                    className="py-3 rounded-xl bg-[#D92D20] text-white text-sm font-bold hover:bg-red-700"
+                  >
+                    Block &amp; Recall Funds
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleFamilyHoldRelease(activeHold.lease_id)}
+                    className="py-3 rounded-xl border border-slate-300 bg-white text-[#002970] text-sm font-bold hover:bg-slate-50"
+                  >
+                    Approve &amp; Settle
+                  </button>
+                </div>
+              </div>
+            ) : pending && pending.status === "PENDING" ? (
               <div className="rounded-2xl border-2 border-[#D92D20] bg-red-50/40 p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <span className="px-2 py-0.5 rounded bg-[#D92D20] text-white text-[10px] font-bold uppercase tracking-wide">
@@ -638,6 +746,7 @@ export default function App() {
                         { label: "Scan & Pay QR", tab: "qr" as ConsumerTab },
                         { label: "UPI AutoPay", tab: "autopay" as ConsumerTab },
                         { label: "Balance & History", tab: "passbook" as ConsumerTab },
+                        { label: "Hold-to-Settle Vault", tab: "passbook" as ConsumerTab },
                       ].map((row) => (
                         <button
                           key={row.label}
@@ -845,6 +954,11 @@ export default function App() {
                 {wallet?.bank_code || bankCode} ..4821 · ₹
                 {(wallet?.balance_inr ?? 62450).toLocaleString("en-IN")}
               </span>
+              {(wallet?.reserved_lien_inr ?? 0) > 0 && (
+                <span className="rounded-full bg-[#D97706] px-2 py-0.5 text-[10px] font-extrabold text-white">
+                  ₹{(wallet?.reserved_lien_inr ?? 0).toLocaleString("en-IN")} Held
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -1280,6 +1394,14 @@ export default function App() {
                   className="w-full py-2.5 px-3.5 rounded-xl border border-[#D92D20] bg-red-50 text-[#D92D20] font-bold text-left hover:bg-red-100"
                 >
                   Simulate Incoming Coercion Call (₹35,000 Mule)
+                </button>
+                <button
+                  type="button"
+                  disabled={presenterBusy}
+                  onClick={handleSimulateMuleConvergenceOnActiveHold}
+                  className="w-full py-2.5 px-3.5 rounded-xl border border-[#D97706] bg-amber-50 text-[#92400E] font-bold text-left hover:bg-amber-100 disabled:opacity-60"
+                >
+                  Trigger Live Mule Convergence on Active Hold (Auto-Abort)
                 </button>
                 <a
                   href="/?mode=family"

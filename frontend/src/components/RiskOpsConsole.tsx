@@ -593,6 +593,10 @@ export const RiskOpsConsole: React.FC<Props> = ({
                   <div>action: <strong>{verdict.action}</strong> | latency: <strong>{verdict.in_process_latency_ms}ms</strong></div>
                   <div>phrasing_source: <strong>{verdict.phrasing_source}</strong> ({verdict.fallback_render_ms}ms)</div>
                   <div>probability: <strong>{verdict.probability}</strong> (conformal tau: {verdict.crc_threshold})</div>
+                  <div>
+                    coercion_stress_score: <strong>{verdict.coercion_stress_score ?? 0}</strong> | settlement:{" "}
+                    <strong>{verdict.settlement_recommendation ?? "INSTANT_SETTLE"}</strong>
+                  </div>
                   <div>pass_through_mule: {verdict.proto_scores.pass_through_mule}</div>
                   <div>micro_probe_harvester: {verdict.proto_scores.micro_probe_harvester}</div>
                   <div>collect_burst_hub: {verdict.proto_scores.collect_burst_hub}</div>

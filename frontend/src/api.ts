@@ -24,9 +24,12 @@ export interface PaymentIntentPayload {
   mandate_max_amount_inr: number;
   mandate_frequency: "NONE" | "WEEKLY" | "MONTHLY";
   app_switch_blur_count: number;
+  app_switch_count?: number;
   vpa_pasted_flag: boolean;
   amount_edit_count: number;
   inter_digit_hesitation_ms: number;
+  keystroke_flight_cv?: number;
+  paste_to_pay_ms?: number;
   screen_share_active: boolean;
   dot_fri_risk: boolean;
   is_verified_essential_mcc: boolean;
@@ -90,6 +93,12 @@ export interface PakkaVerdict {
   fail_open_reason?: string;
   larc_monetary_index?: number;
   exposure_cap_breached?: boolean;
+  coercion_stress_score?: number;
+  coercion_stress_flagged?: boolean;
+  settlement_recommendation?: "INSTANT_SETTLE" | "HOLD_TO_SETTLE_LIEN" | "HOLD_WITH_FAMILY_COSIGN";
+  recommended_hold_seconds?: number;
+  prod_hold_window?: string;
+  plain_hindi_reasons?: string[];
   larc_detail?: {
     larc_monetary_index: number;
     exposure_cap_breached: boolean;
@@ -164,7 +173,7 @@ export interface WalletTxn {
   bank_code: string;
   direction: string;
   channel: string;
-  status: "DEBITED" | "CREDITED" | "PROTECTED_ZERO_LOSS";
+  status: "DEBITED" | "CREDITED" | "PROTECTED_ZERO_LOSS" | "RECALLED_ZERO_LOSS" | "AUTONOMOUS_MULE_ABORT_SAVED";
   sms_delivered: boolean;
   sms_suppression_reason: string;
   is_new_payee?: boolean;
@@ -192,11 +201,42 @@ export interface WalletMandate {
   created_date: string;
 }
 
+export interface HoldLease {
+  lease_id: string;
+  provisional_utr: string;
+  payee_name: string;
+  payee_vpa: string;
+  payee_hash: string;
+  amount_inr: number;
+  bank_code: string;
+  direction: string;
+  channel: string;
+  sim_date: string;
+  is_new_payee: boolean;
+  hold_seconds: number;
+  remaining_seconds: number;
+  status:
+    | "RESERVED_HOLD"
+    | "RECALLED_BY_USER"
+    | "AUTO_ABORTED_MULE_CONVERGENCE"
+    | "REJECTED_BY_FAMILY"
+    | "SETTLED_FINAL";
+  purpose_code: string;
+  reason_codes: string[];
+  risk_score: number;
+  lease_commitment_hash: string;
+  resolution_actor: string | null;
+  resolution_note: string;
+}
+
 export interface WalletState {
   account_label: string;
   bank_code: "HDFC" | "ICICI" | "CANARA" | "SBI" | "AXIS" | "YES";
   psp_handle: "@ptsbi" | "@pthdfc" | "@ptaxis" | "@ptyes";
   balance_inr: number;
+  reserved_lien_inr?: number;
+  active_holds?: HoldLease[];
+  all_holds?: HoldLease[];
   saved_contacts: SavedContact[];
   passbook: WalletTxn[];
   sms_inbox: WalletSms[];
@@ -680,6 +720,90 @@ export async function postResolveCosign(request_id: string, decision: "APPROVE" 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postReserveHoldPayment(body: {
+  bank_code: string;
+  direction: string;
+  channel: string;
+  sim_date: string;
+  payee_name: string;
+  payee_vpa: string;
+  amount_inr: number;
+  is_new_payee: boolean;
+  hold_seconds?: number;
+  reason_codes?: string[];
+  risk_score?: number;
+  pin: string;
+}): Promise<{ status: string; lease: HoldLease; wallet: WalletState }> {
+  const res = await fetch(apiUrl("/api/v1/vault/reserve-payment"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postRecallHold(
+  leaseId: string,
+  actor = "USER"
+): Promise<{ lease: HoldLease; wallet: WalletState }> {
+  const res = await fetch(apiUrl(`/api/v1/vault/recall/${encodeURIComponent(leaseId)}?actor=${encodeURIComponent(actor)}`), {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postReleaseHoldNow(
+  leaseId: string,
+  actor = "USER_OR_FAMILY_APPROVAL"
+): Promise<{ lease: HoldLease; receipt: WalletTxn; wallet: WalletState }> {
+  const res = await fetch(
+    apiUrl(`/api/v1/vault/release-now/${encodeURIComponent(leaseId)}?actor=${encodeURIComponent(actor)}`),
+    { method: "POST" }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postSimulateMuleConvergence(leaseId: string): Promise<{
+  aborted_leases: HoldLease[];
+  lease: HoldLease;
+  wallet: WalletState;
+}> {
+  const res = await fetch(
+    apiUrl(`/api/v1/vault/simulate-mule-convergence/${encodeURIComponent(leaseId)}`),
+    { method: "POST" }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function getVaultHolds(): Promise<{
+  active_holds: HoldLease[];
+  all_holds: HoldLease[];
+  active_count: number;
+  total_reserved_inr: number;
+}> {
+  const res = await fetch(apiUrl("/api/v1/vault/holds"));
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
   }
   return res.json();
 }
