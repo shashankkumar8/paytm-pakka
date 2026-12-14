@@ -39,7 +39,8 @@ def build_legal_dossier(
     merkle_info = merkle_proof or {"merkle_root": "LOCAL_CHAIN", "proof_path": [], "event_id": None}
 
     rbi_annex_ii_1 = {
-        "heading": "RBI June 24, 2026 Directions - Annex II(1) Small-Value Claim Declaration",
+        "heading": "RBI June 24, 2026 Directions (RBI/2026-27/167) - Annex II(1) Small-Value Claim Declaration",
+        "circular_ref": "RBI/2026-27/167",
         "verbatim_declaration": (
             "I hereby declare that the electronic banking transaction(s) detailed below were unauthorized or "
             "executed under coercion/duress, that I have not claimed compensation under this one-time small-value "
@@ -59,9 +60,10 @@ def build_legal_dossier(
         "estimated_small_value_comp_inr": bank_rail.get("estimated_small_value_comp_inr", 0),
         "contribution_split_inr": bank_rail.get("initial_contribution_split_inr", {}),
         "illustrations_reference": [
-            "Illustration 1: Gross Rs.40,000, Pre-comp recovery Rs.15,000 -> Net Rs.25,000 -> Payout Rs.21,250 (16,250/2,500/2,500)",
+            "Illustration 1: Gross Rs.40,000, Pre-comp recovery Rs.15,000 -> Net Rs.25,000 -> Payout Rs.21,250 (16,250 RBI / 2,500 Remitter / 2,500 Beneficiary)",
             "Illustration 2: Gross Rs.40,000, Post-comp full recovery Rs.40,000 -> Customer keeps Rs.40,000; banks/RBI refunded via clawback",
             "Illustration 3: Gross Rs.40,000, Post-comp partial recovery Rs.15,000 -> Revised comp Rs.21,250; difference refunded pro-rata",
+            "Bank-Share Threshold Note: Above Rs.29,412 net loss, Rs.25,000 cap applies (RBI 65% = Rs.19,118 / Bank 10%+10% = Rs.2,941+Rs.2,941 at 85% boundary; 16,250/4,375/4,375 at cap ceiling).",
         ],
     }
 
@@ -294,7 +296,7 @@ def build_raai_model_card(engine: Any, ledger: Any, policy: Any, fail_open_count
     merkle = ledger.get_merkle_root()
     pol = policy.get_policy()
     raw_card = {
-        "framework": "RBI Dec 2026 Voluntary MRM & RAAI Governance (RBI/2026-27/327, MRM Para 55)",
+        "framework": "RBI Dec 10, 2026 Voluntary MRM & RAAI Governance (RBI/2026-27/327, CO.FD.PSD.No.S208/08-13-193/2026-2027, MRM Para 55)",
         "model_id": "pakka_lightgbm_onnx_v2",
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "policy_version": pol.get("policy_version", ""),

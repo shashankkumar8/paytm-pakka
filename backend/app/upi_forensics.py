@@ -184,6 +184,9 @@ SAMPLE_QR_PRESETS: dict[str, str] = {
         "upi://mandate?pa=kyc.cashback@okicici&pn=Paytm+KYC+Verify&am=1&mam=499"
         "&recur=MONTHLY&amrule=MAX&tn=Verify+KYC+Rs1"
     ),
+    "paytm_login": (
+        "paytmmp://qr_login?session=pakka_local_hdfc_4821&handle=@pthdfc&v=2.0"
+    ),
 }
 
 
