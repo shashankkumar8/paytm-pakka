@@ -12,6 +12,7 @@
 | **6** | **SQLite WAL Concurrency & Windows Handle Leak** | `with sqlite3.connect(...)` with `isolation_level=None` does not close connections on context exit, leaking file handles and risking `database is locked` or forked hash chains under burst writes on Windows. | Serialized writes behind `threading.Lock()` + `contextlib.closing()` + `PRAGMA busy_timeout=5000;` + `BEGIN IMMEDIATE;` transactions; moved ledger appends off the checkout thread into FastAPI `BackgroundTasks`. | `test_12_sqlite_wal_concurrency_and_tamper_detection` (PASSED) |
 | **7** | **ONNX Conversion & Numerical Parity** | `onnxmltools.convert_lightgbm` requires `zipmap=False` as a direct argument (not `options={...}`) and `skl2onnx>=1.19.1`. | Fixed conversion call (`target_opset=15, zipmap=False`), added `onnx.checker.check_model`, and enforced `np.testing.assert_allclose` numerical equivalence against LightGBM probabilities. | `scripts/train_export_onnx.py` (PASSED) |
 | **8** | **Benchmark Pollution, Missing PSI Math & Ed25519 Byte Parity** | Load tests polluted live audit/MRM counters; PSI was unimplemented; Python `json.dumps` (`ensure_ascii=True`) diverged from JS `JSON.stringify` on non-ASCII characters. | Added `benchmark_mode=True` isolation, exact 10-bin PSI math in `MRMDriftMonitor`, and `ensure_ascii=False` canonical JSON signing matching browser `@noble/ed25519` verification byte-for-byte. | `test_13`, `test_15`, cross-verify script (PASSED) |
+| **9** | **Fail-Open Sidecar Guard & Pre-Debit Mandate Revoke** | Uncaught runtime exceptions in `engine.evaluate()` would block checkout; AutoPay skip CTA needed a dedicated pre-debit revocation audit receipt without logging raw payee VPAs. | Wrapped `engine.evaluate()` in `/api/v1/evaluate` with a strict fail-open fallback (`FAST_LANE`, `fail_open_events_count` in `/api/v1/health`), preserved HTTP `409` idempotency conflicts, and added `POST /api/v1/mandate/revoke` logging SHA-256 `payee_hash` to `SakshyaLedger`. Expanded verification to **24 adversarial tests**. | `test_19`–`test_24` (24/24 PASSED) |
 
 ---
 
@@ -36,7 +37,7 @@ python -m venv .venv
 pip install -r requirements.txt
 python scripts\train_export_onnx.py
 pytest -v
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload --reload-dir app
 ```
 Terminal 2 (Functional Load Test — 500 Requests, Concurrency 25, Isolated):
 ```powershell
