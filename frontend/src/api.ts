@@ -1,0 +1,212 @@
+export interface PaymentIntentPayload {
+  idempotency_key: string;
+  sender_id: string;
+  payee_vpa: string;
+  amount_inr: number;
+  bank_code: "HDFC" | "ICICI" | "CANARA" | "SBI" | "AXIS" | "YES";
+  direction: "DEBIT" | "CREDIT";
+  channel: "UPI" | "CARD_IMPS";
+  psp_handle: "@ptsbi" | "@pthdfc" | "@ptaxis" | "@ptyes";
+  user_segment: "metro" | "tier3";
+  sim_date: string;
+  is_new_payee: boolean;
+  is_collect_request: boolean;
+  qr_from_gallery: boolean;
+  is_autopay_mandate: boolean;
+  mandate_max_amount_inr: number;
+  mandate_frequency: "NONE" | "WEEKLY" | "MONTHLY";
+  app_switch_blur_count: number;
+  vpa_pasted_flag: boolean;
+  amount_edit_count: number;
+  inter_digit_hesitation_ms: number;
+  screen_share_active: boolean;
+  dot_fri_risk: boolean;
+  is_verified_essential_mcc: boolean;
+  odd_hour_flag: boolean;
+  remark: string;
+  emergency_override: boolean;
+  trusted_guardian_consented: boolean;
+  benchmark_mode: boolean;
+}
+
+export interface PakkaVerdict {
+  action: "FAST_LANE" | "SOFT_NUDGE" | "COGNITIVE_PAUSE_15S";
+  risk_tier: "LOW" | "MEDIUM" | "HIGH";
+  ui_salience: "NONE" | "CALM_BLUE_DELIBERATIVE" | "IMPERATIVE_RED_COMMAND";
+  ui_salience_basis: string;
+  probability: number;
+  crc_threshold: number;
+  reason_codes: string[];
+  proto_scores: {
+    pass_through_mule: number;
+    micro_probe_harvester: number;
+    collect_burst_hub: number;
+  };
+  coached_session_flagged: boolean;
+  in_process_latency_ms: number;
+  fallback_render_ms: number;
+  phrasing_source: string;
+  llm_optional_refinement_allowed: boolean;
+  kill_switch_active: boolean;
+  circuit_breaker: {
+    state: string;
+    consecutive_failures: number;
+    failure_threshold: number;
+  };
+  ai_disclosure: string;
+  human_assistance_handoff: {
+    available: boolean;
+    label_hi: string;
+    route: string;
+  };
+  sms_silent: boolean;
+  sms_policy_note: string;
+  polymorphic_attractor: {
+    question_hi: string;
+    options: string[];
+    trap_option: string;
+    on_trap_selected: string;
+  } | null;
+  pre_debit_hinglish_skip_card: {
+    title_hi: string;
+    cta: string;
+  } | null;
+  emergency_override_available: boolean;
+  safe_exit_pause_available: boolean;
+  vernacular_headline: string;
+  vernacular_message: string;
+  outbound_llm_payload: Record<string, unknown>;
+  egress_pii_verified_clean: boolean;
+  payee_hash: string;
+}
+
+export interface EvaluateResponse {
+  duplicate_suppressed?: boolean;
+  dedup_note?: string;
+  pakka_verdict?: PakkaVerdict;
+  replayed?: boolean;
+}
+
+export async function postEvaluate(payload: PaymentIntentPayload): Promise<EvaluateResponse> {
+  const res = await fetch("/api/v1/evaluate", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Idempotency-Key": payload.idempotency_key,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as EvaluateResponse;
+  return { ...data, replayed: res.headers.get("X-Idempotent-Replay") === "true" };
+}
+
+export async function postSafeExit(psp_handle: string, amount_inr: number) {
+  const res = await fetch("/api/v1/safe-exit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ psp_handle, amount_inr }),
+  });
+  return res.json();
+}
+
+export async function postClaimPack(body: Record<string, unknown>) {
+  const res = await fetch("/api/v1/claims/rbi-2027", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postRunBenchmark(total_requests = 500, concurrency = 25) {
+  const res = await fetch("/api/v1/ops/run-benchmark", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ total_requests, concurrency }),
+  });
+  return res.json();
+}
+
+export async function getDriftDemo() {
+  const res = await fetch("/api/v1/ops/mrm-drift-demo");
+  return res.json();
+}
+
+export async function getPublicKey(): Promise<{ algorithm: string; public_key_hex: string }> {
+  const res = await fetch("/api/v1/ops/public-key");
+  return res.json();
+}
+
+export async function toggleKillSwitch(enabled: boolean) {
+  const res = await fetch(`/api/v1/ops/kill-switch/${enabled}`, { method: "POST" });
+  return res.json();
+}
+
+export async function simulateBreakerFault() {
+  const res = await fetch("/api/v1/ops/circuit-breaker/simulate-fault", { method: "POST" });
+  return res.json();
+}
+
+export async function resetBreaker() {
+  const res = await fetch("/api/v1/ops/circuit-breaker/reset", { method: "POST" });
+  return res.json();
+}
+
+export async function getPolicy() {
+  const res = await fetch("/api/v1/policy");
+  return res.json();
+}
+
+export async function updatePolicy(body: Record<string, unknown>) {
+  const res = await fetch("/api/v1/policy/update", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function getRedTeamMatrix() {
+  const res = await fetch("/api/v1/ops/red-team-matrix");
+  return res.json();
+}
+
+export async function getMrmSnapshot() {
+  const res = await fetch("/api/v1/ops/mrm-snapshot");
+  return res.json();
+}
+
+export async function getHealth(): Promise<{ status: string; onnx_ready: boolean; policy_version: string }> {
+  const res = await fetch("/api/v1/health");
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function verifyAuditChain() {
+  const res = await fetch("/api/v1/audit/verify");
+  return res.json();
+}
+
+export async function simulateAuditTamper() {
+  const res = await fetch("/api/v1/audit/demo-tamper", { method: "POST" });
+  return res.json();
+}
+
+export async function resetAuditDemo() {
+  const res = await fetch("/api/v1/audit/reset-demo", { method: "POST" });
+  return res.json();
+}
