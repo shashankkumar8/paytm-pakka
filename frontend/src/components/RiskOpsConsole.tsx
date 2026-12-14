@@ -80,6 +80,7 @@ interface SseFrame {
   page_hinkley_stat: number;
   page_hinkley_alert: boolean;
   alpha_t: number;
+  auth_dispatch_method?: string;
 }
 
 export const RiskOpsConsole: React.FC<Props> = ({
@@ -478,6 +479,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
                   <th className="border-b px-2.5 py-2">Payee Hash</th>
                   <th className="border-b px-2.5 py-2">Amount</th>
                   <th className="border-b px-2.5 py-2">Action</th>
+                  <th className="border-b px-2.5 py-2">Auth Dispatch</th>
                   <th className="border-b px-2.5 py-2">Score s(x)</th>
                   <th className="border-b px-2.5 py-2">LARC g(x,a)</th>
                   <th className="border-b px-2.5 py-2">Latency</th>
@@ -491,6 +493,9 @@ export const RiskOpsConsole: React.FC<Props> = ({
                     <td className="px-2.5 py-1.5">{f.payee_hash}</td>
                     <td className="px-2.5 py-1.5">Rs.{f.amount_inr}</td>
                     <td className="px-2.5 py-1.5 font-bold">{f.action}</td>
+                    <td className="px-2.5 py-1.5 text-[10px] text-pakka-navy">
+                      {f.auth_dispatch_method || "STANDARD_UPI_PIN"}
+                    </td>
                     <td className="px-2.5 py-1.5">{f.probability}</td>
                     <td className="px-2.5 py-1.5">Rs.{f.larc_monetary_index}</td>
                     <td className="px-2.5 py-1.5">{f.latency_ms}ms</td>
@@ -499,7 +504,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
                 ))}
                 {sseFrames.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-3 py-6 text-center text-pakka-muted">
+                    <td colSpan={9} className="px-3 py-6 text-center text-pakka-muted">
                       Click Start Live Stream to inspect real-time ONNX pre-PIN throughput and Page-Hinkley drift.
                     </td>
                   </tr>
@@ -585,6 +590,62 @@ export const RiskOpsConsole: React.FC<Props> = ({
 
           {verdict && (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {verdict.auth_dispatch && (
+                <div className="rounded-lg border border-slate-200 bg-[#F5F7FA] p-4 md:col-span-2">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-pakka-navy">
+                      Tri-Modal Fusion &amp; Dynamic Auth Dispatch Tier
+                    </div>
+                    <span
+                      className={`rounded px-2.5 py-0.5 font-mono text-[11px] font-bold ${
+                        verdict.auth_dispatch.biometric_revoked
+                          ? "bg-amber-100 text-[#92400E]"
+                          : verdict.auth_dispatch.method === "BIOMETRIC_FAST_LANE"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-sky-100 text-pakka-navy"
+                      }`}
+                    >
+                      {verdict.auth_dispatch.method}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 font-mono text-[11px]">
+                    <div className="rounded border border-slate-200 bg-white p-2.5">
+                      <div className="text-slate-500">Stream A (Coercion)</div>
+                      <div className="mt-0.5 font-bold text-pakka-navy">
+                        {verdict.tri_modal_breakdown?.stream_a_coercion ?? verdict.coercion_stress_score ?? 0}
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-white p-2.5">
+                      <div className="text-slate-500">Stream B (Graph + Loops)</div>
+                      <div className="mt-0.5 font-bold text-pakka-navy">
+                        sim={verdict.tri_modal_breakdown?.stream_b_graph_max_sim ?? 0} | loops=
+                        {verdict.tri_modal_breakdown?.stream_b_loop_hops ?? 0}
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-white p-2.5">
+                      <div className="text-slate-500">Stream C (ONNX)</div>
+                      <div className="mt-0.5 font-bold text-pakka-navy">
+                        p={verdict.tri_modal_breakdown?.stream_c_onnx_prob ?? verdict.probability}
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-white p-2.5">
+                      <div className="text-slate-500">PIN Gate Mode</div>
+                      <div className="mt-0.5 font-bold text-pakka-navy">
+                        {verdict.tri_modal_breakdown?.pin_gate_mode ?? "DIRECT_PIN"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-600">
+                    <span>Basis: {verdict.auth_dispatch.regulatory_basis}</span>
+                    {verdict.auth_dispatch.biometric_revoked && (
+                      <span className="font-bold text-[#92400E]">
+                        Step-Up: {verdict.auth_dispatch.biometric_revocation_reason}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="rounded-lg border border-slate-200 p-4">
                 <div className="mb-2 text-xs font-bold uppercase tracking-wider text-pakka-muted">
                   Hot-Gate ONNX &amp; ProtoCP Scores
@@ -741,7 +802,9 @@ export const RiskOpsConsole: React.FC<Props> = ({
                               ? "#486581"
                               : e.edge_type === "FAST_CASHOUT"
                                 ? "#B45309"
-                                : "#0284C7";
+                                : e.edge_type === "LOOP_HOP"
+                                  ? "#D92D20"
+                                  : "#0284C7";
                           return (
                             <line
                               key={`${e.source}-${e.target}-${idx}`}
@@ -821,6 +884,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
                     <div>passthrough: {egoGraph.proto_similarities.pass_through_mule}</div>
                     <div>microprobe: {egoGraph.proto_similarities.micro_probe_harvester}</div>
                     <div>collecthub: {egoGraph.proto_similarities.collect_burst_hub}</div>
+                    <div>loop_hops_2hop: {egoGraph.loop_hops_detected ?? 0}</div>
                     <div>tau (M/T3): {egoGraph.proto_thresholds.metro} / {egoGraph.proto_thresholds.tier3}</div>
                   </div>
                 </div>

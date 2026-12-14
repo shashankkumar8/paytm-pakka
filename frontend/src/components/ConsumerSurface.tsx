@@ -13,10 +13,12 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Fingerprint,
   Flame,
   History,
   Landmark,
   Lock,
+  MapPin,
   PhoneCall,
   QrCode,
   Repeat,
@@ -36,7 +38,6 @@ import {
 import { PaytmProductLockup, NpciUpiBadge } from "./PaytmBrandLogo";
 import {
   EvaluateResponse,
-  HoldLease,
   PaymentIntentPayload,
   WalletState,
   getPendingCosign,
@@ -46,9 +47,6 @@ import {
   postExecuteWalletPayment,
   postInspectUpiUri,
   postLegalDossierPdf,
-  postRecallHold,
-  postReleaseHoldNow,
-  postReserveHoldPayment,
   postRevokeMandate,
   postSafeExit,
   postSetPanicSwitch,
@@ -91,6 +89,9 @@ interface Props {
   sandboxSignal: SandboxInjectionPayload | null;
   seniorEase?: boolean;
   pakkaShieldEnabled?: boolean;
+  inKnownSafeLocation?: boolean;
+  onToggleKnownSafeLocation?: () => void;
+  screenShareSuspected?: boolean;
   billCategory?: string | null;
   onSelectBillCategory?: (cat: string | null) => void;
 }
@@ -197,10 +198,10 @@ type CheckoutPhase =
   | "idle"
   | "amount_confirm"
   | "pakka_guard"
+  | "biometric_prompt"
   | "upi_pin"
   | "processing"
-  | "success"
-  | "hold_active";
+  | "success";
 
 export const ConsumerSurface: React.FC<Props> = ({
   mode,
@@ -222,6 +223,9 @@ export const ConsumerSurface: React.FC<Props> = ({
   sandboxSignal,
   seniorEase = false,
   pakkaShieldEnabled = true,
+  inKnownSafeLocation = true,
+  onToggleKnownSafeLocation,
+  screenShareSuspected = false,
   billCategory = null,
   onSelectBillCategory,
 }) => {
@@ -271,8 +275,6 @@ export const ConsumerSurface: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>("idle");
-  const [pinIntentMode, setPinIntentMode] = useState<"INSTANT" | "HOLD_TO_SETTLE">("INSTANT");
-  const [activeHoldLease, setActiveHoldLease] = useState<HoldLease | null>(null);
   const [pendingCheckout, setPendingCheckout] = useState<PendingCheckout | null>(null);
   const [lastRes, setLastRes] = useState<EvaluateResponse | null>(null);
   const [pinDigits, setPinDigits] = useState("");
@@ -285,6 +287,7 @@ export const ConsumerSurface: React.FC<Props> = ({
     payeeVpa: string;
     amountInr: number;
     smsDelivered: boolean;
+    authMethodLabel: string;
     balanceAfter: number;
     timestampLabel: string;
   } | null>(null);
@@ -311,15 +314,6 @@ export const ConsumerSurface: React.FC<Props> = ({
   const [bizFile, setBizFile] = useState<File | null>(null);
   const [bizLoading, setBizLoading] = useState(false);
   const [bizResult, setBizResult] = useState<Record<string, unknown> | null>(null);
-
-  // Sync active hold lease with 1s wallet polling
-  useEffect(() => {
-    if (!activeHoldLease || !wallet?.all_holds) return;
-    const updated = wallet.all_holds.find((h) => h.lease_id === activeHoldLease.lease_id);
-    if (updated) {
-      setActiveHoldLease(updated);
-    }
-  }, [wallet, activeHoldLease?.lease_id]);
 
   // Stop webcam on unmount or tab switch
   useEffect(() => {
@@ -361,13 +355,13 @@ export const ConsumerSurface: React.FC<Props> = ({
       onVerdict(sandboxSignal.verdictRes);
       if (v) {
         if (v.action === "FAST_LANE") {
-          setCheckoutPhase("upi_pin");
+          setCheckoutPhase(
+            v.auth_dispatch?.method === "BIOMETRIC_FAST_LANE" ? "biometric_prompt" : "upi_pin"
+          );
         } else {
           setCheckoutPhase("pakka_guard");
           playPakkaChime(v.risk_tier === "HIGH" ? "HIGH" : "MEDIUM");
-          if (v.risk_tier === "HIGH") {
-            setVoiceNote(speakVernacular(`${v.vernacular_headline}. ${v.vernacular_message}`).note);
-          }
+          setVoiceNote("");
         }
       }
     }
@@ -449,7 +443,6 @@ export const ConsumerSurface: React.FC<Props> = ({
     setSafeExitScreen(null);
     setLastRes(null);
     setPinDigits("");
-    setPinIntentMode("INSTANT");
     setShowPinDigits(false);
     setAttractorNote("");
     setComprehensionPassed(false);
@@ -532,7 +525,6 @@ export const ConsumerSurface: React.FC<Props> = ({
     if (!pakkaShieldEnabled) {
       setLoading(false);
       setVoiceNote("");
-      setPinIntentMode("INSTANT");
       setCheckoutPhase("upi_pin");
       return;
     }
@@ -569,7 +561,10 @@ export const ConsumerSurface: React.FC<Props> = ({
       inter_digit_hesitation_ms: effectiveHesitation,
       keystroke_flight_cv: telem.keystroke_flight_cv,
       paste_to_pay_ms: telem.paste_to_pay_ms,
-      screen_share_active: false,
+      screen_share_active: screenShareSuspected,
+      screen_share_suspected: screenShareSuspected,
+      biometric_enabled_on_device: true,
+      in_known_safe_location: inKnownSafeLocation,
       dot_fri_risk: false,
       is_verified_essential_mcc: target.isVerifiedEssentialMcc,
       odd_hour_flag: false,
@@ -587,24 +582,25 @@ export const ConsumerSurface: React.FC<Props> = ({
       if (v) {
         if (v.action === "FAST_LANE") {
           setVoiceNote("");
-          setPinIntentMode("INSTANT");
-          setCheckoutPhase("upi_pin");
+          setCheckoutPhase(
+            v.auth_dispatch?.method === "BIOMETRIC_FAST_LANE" ? "biometric_prompt" : "upi_pin"
+          );
         } else {
           setCheckoutPhase("pakka_guard");
           playPakkaChime(v.risk_tier === "HIGH" ? "HIGH" : "MEDIUM");
-          if (v.risk_tier === "HIGH") {
-            setVoiceNote(speakVernacular(`${v.vernacular_headline}. ${v.vernacular_message}`).note);
-            if (wallet?.trusted_contact && target.amountInr >= wallet.trusted_contact.cosign_threshold_inr) {
-              const cs = await postCreateCosignRequest({
-                payee_name: target.payeeName,
-                amount_inr: target.amountInr,
-                risk_reason: v.reason_codes.join(", ") || "HIGH_RISK_PRE_PIN",
-              });
-              setCosignRequestId(cs.request_id);
-              setCosignStatus(cs.status);
-            }
-          } else {
-            setVoiceNote("");
+          setVoiceNote("");
+          if (
+            (v.risk_tier === "HIGH" || v.auth_dispatch?.method === "OUT_OF_BAND_FAMILY_COSIGN") &&
+            wallet?.trusted_contact &&
+            target.amountInr >= wallet.trusted_contact.cosign_threshold_inr
+          ) {
+            const cs = await postCreateCosignRequest({
+              payee_name: target.payeeName,
+              amount_inr: target.amountInr,
+              risk_reason: v.reason_codes.join(", ") || "HIGH_RISK_PRE_PIN",
+            });
+            setCosignRequestId(cs.request_id);
+            setCosignStatus(cs.status);
           }
         }
       }
@@ -615,6 +611,61 @@ export const ConsumerSurface: React.FC<Props> = ({
     }
   }
 
+  async function confirmBiometricPayment() {
+    if (!pendingCheckout) return;
+    setPinSubmitting(true);
+    setError(null);
+    try {
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
+      setCheckoutPhase("processing");
+      const minAnimDelay = new Promise((resolve) => window.setTimeout(resolve, 550));
+      const [settled] = await Promise.all([
+        postExecuteWalletPayment({
+          sender_id: "consumer_demo_01",
+          bank_code: pendingCheckout.bankCode,
+          direction: pendingCheckout.direction,
+          channel: pendingCheckout.channel,
+          sim_date: simDate,
+          payee_name: pendingCheckout.payeeName,
+          payee_vpa: pendingCheckout.payeeVpa,
+          amount_inr: pendingCheckout.amountInr,
+          is_new_payee: pendingCheckout.isNewPayee,
+          is_autopay_mandate: pendingCheckout.isAutoPayMandate,
+          mandate_max_amount_inr: pendingCheckout.mandateMaxAmountInr,
+          remark: pendingCheckout.remark,
+          pin: "",
+          auth_method: "BIOMETRIC_ON_DEVICE",
+          biometric_verified: true,
+        }),
+        minAnimDelay,
+      ]);
+      onWalletUpdated(settled.wallet);
+      setPinDigits("");
+      setLastRes(null);
+      setSettledReceipt({
+        utr: settled.receipt.utr,
+        payeeName: settled.receipt.payee_name,
+        bankingName: pendingCheckout.bankingName,
+        payeeVpa: settled.receipt.payee_vpa,
+        amountInr: settled.receipt.amount_inr,
+        smsDelivered: settled.receipt.sms_delivered,
+        authMethodLabel: "Biometric (NPCI OC-226A)",
+        balanceAfter: settled.wallet.balance_inr,
+        timestampLabel: new Date().toLocaleTimeString("en-IN", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      });
+      playSuccessChime();
+      setCheckoutPhase("success");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Biometric verification failed. Use UPI PIN.");
+      setCheckoutPhase("upi_pin");
+    } finally {
+      setPinSubmitting(false);
+    }
+  }
+
   async function confirmPinPayment() {
     if (!pendingCheckout) return;
     setPinSubmitting(true);
@@ -622,34 +673,6 @@ export const ConsumerSurface: React.FC<Props> = ({
     setCheckoutPhase("processing");
     try {
       const minAnimDelay = new Promise((resolve) => window.setTimeout(resolve, 850));
-      if (pinIntentMode === "HOLD_TO_SETTLE") {
-        const verdict = lastRes?.pakka_verdict;
-        const [reserved] = await Promise.all([
-          postReserveHoldPayment({
-            bank_code: pendingCheckout.bankCode,
-            direction: pendingCheckout.direction,
-            channel: pendingCheckout.channel,
-            sim_date: simDate,
-            payee_name: pendingCheckout.payeeName,
-            payee_vpa: pendingCheckout.payeeVpa,
-            amount_inr: pendingCheckout.amountInr,
-            is_new_payee: pendingCheckout.isNewPayee,
-            hold_seconds: verdict?.recommended_hold_seconds || 25,
-            reason_codes: verdict?.reason_codes || [],
-            risk_score: verdict?.probability || 0.85,
-            pin: pinDigits,
-          }),
-          minAnimDelay,
-        ]);
-        onWalletUpdated(reserved.wallet);
-        setActiveHoldLease(reserved.lease);
-        setPinDigits("");
-        setLastRes(null);
-        playPakkaChime("SAFE");
-        setCheckoutPhase("hold_active");
-        return;
-      }
-
       const [settled] = await Promise.all([
         postExecuteWalletPayment({
           sender_id: "consumer_demo_01",
@@ -665,6 +688,8 @@ export const ConsumerSurface: React.FC<Props> = ({
           mandate_max_amount_inr: pendingCheckout.mandateMaxAmountInr,
           remark: pendingCheckout.remark,
           pin: pinDigits,
+          auth_method: "UPI_PIN",
+          biometric_verified: false,
         }),
         minAnimDelay,
       ]);
@@ -678,6 +703,7 @@ export const ConsumerSurface: React.FC<Props> = ({
         payeeVpa: settled.receipt.payee_vpa,
         amountInr: settled.receipt.amount_inr,
         smsDelivered: settled.receipt.sms_delivered,
+        authMethodLabel: "UPI PIN",
         balanceAfter: settled.wallet.balance_inr,
         timestampLabel: new Date().toLocaleTimeString("en-IN", {
           hour: "2-digit",
@@ -870,9 +896,6 @@ export const ConsumerSurface: React.FC<Props> = ({
       }
       const res = await postVerifyMerchantScreenshot(fd);
       setBizResult(res);
-      if (res.soundbox_audio_hi) {
-        speakVernacular(String(res.soundbox_audio_hi));
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not verify screenshot.");
     } finally {
@@ -1022,9 +1045,6 @@ export const ConsumerSurface: React.FC<Props> = ({
   }
 
   // MAIN CONSUMER VIEW (AUTHENTIC PAYTM.COM LAYOUT)
-  const activeHold = wallet?.active_holds?.[0] ?? null;
-  const latestHold = wallet?.all_holds?.[0] ?? null;
-
   return (
     <div className="mx-auto max-w-6xl space-y-5">
       {/* Subtle Paytm Info Pill */}
@@ -1044,84 +1064,12 @@ export const ConsumerSurface: React.FC<Props> = ({
             </strong>
           </span>
         </div>
-        {pakkaShieldEnabled && (
+      {pakkaShieldEnabled && (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-800">
-            Pakka Active
+            Pakka Active | {inKnownSafeLocation ? "Safe Location (OC-226A)" : "Untrusted Location"}
           </span>
         )}
       </div>
-
-      {/* ACTIVE HOLD-TO-SETTLE REVERSIBLE LIEN BANNER (ONLY SHOWN WHEN ACTIVE OR JUST AUTO-ABORTED) */}
-      {activeHold ? (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 border-[#D97706] bg-amber-50 p-5 shadow-sm">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-[#D97706] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
-                Reversible UPI Lien Active
-              </span>
-              <span className="font-mono text-xs font-extrabold text-[#92400E]">
-                00:{String(activeHold.remaining_seconds).padStart(2, "0")} remaining before final settlement
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-white border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-[#002970]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#00B976] animate-pulse" />
-                Background Mule Watcher ACTIVE
-              </span>
-            </div>
-            <div className="text-sm font-extrabold text-[#101828]">
-              ₹{formatInr(activeHold.amount_inr)} held before payout to {activeHold.payee_name} (
-              <span className="font-mono text-xs">{activeHold.payee_vpa}</span>)
-            </div>
-            <div className="text-xs font-medium text-slate-700">
-              Available Balance: <strong>₹{formatInr(displayBalance)}</strong> | Protected in Hold Vault:{" "}
-              <strong className="text-[#D97706]">₹{formatInr(wallet?.reserved_lien_inr ?? activeHold.amount_inr)}</strong>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const res = await postRecallHold(activeHold.lease_id, "USER");
-                onWalletUpdated(res.wallet);
-              }}
-              className="rounded-xl bg-[#D92D20] px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-red-700"
-            >
-              Recall ₹{formatInr(activeHold.amount_inr)} Now (₹0 Loss)
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const res = await postReleaseHoldNow(activeHold.lease_id, "USER_INSTANT_RELEASE");
-                onWalletUpdated(res.wallet);
-              }}
-              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-[#002970] hover:bg-slate-50"
-            >
-              Release Now
-            </button>
-          </div>
-        </div>
-      ) : (
-        latestHold?.status === "AUTO_ABORTED_MULE_CONVERGENCE" && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#00B976] bg-emerald-50 p-5 shadow-sm">
-            <div className="flex items-start gap-3">
-              <ShieldCheck className="mt-0.5 h-6 w-6 shrink-0 text-[#00B976]" />
-              <div>
-                <div className="text-sm font-extrabold text-emerald-950">
-                  Autonomous Protection: Mule Ring Activity Detected During Hold - ₹
-                  {formatInr(latestHold.amount_inr)} Automatically Returned to Your {bankCode} Account!
-                </div>
-                <div className="mt-0.5 text-xs text-emerald-800">{latestHold.resolution_note}</div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onTabChange("passbook")}
-              className="rounded-xl bg-[#002970] px-3.5 py-2 text-xs font-bold text-white"
-            >
-              View Zero-Loss Entry
-            </button>
-          </div>
-        )
-      )}
 
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-pakka-red">
@@ -1953,6 +1901,12 @@ export const ConsumerSurface: React.FC<Props> = ({
                 badge: wallet?.trusted_contact ? "LINKED" : null,
               },
               {
+                label: "Safe Locations",
+                icon: MapPin,
+                onClick: () => onToggleKnownSafeLocation?.(),
+                badge: inKnownSafeLocation ? "HOME/OFFICE" : "UNTRUSTED",
+              },
+              {
                 label: "Panic Switch",
                 icon: Shield,
                 onClick: async () => {
@@ -1960,12 +1914,6 @@ export const ConsumerSurface: React.FC<Props> = ({
                   onWalletUpdated(updated);
                 },
                 badge: panicActive ? "ACTIVE" : null,
-              },
-              {
-                label: "5-Day Fraud Help",
-                icon: FileText,
-                onClick: () => onTabChange("passbook"),
-                badge: null,
               },
             ].map((tile) => {
               const Icon = tile.icon;
@@ -2182,6 +2130,96 @@ export const ConsumerSurface: React.FC<Props> = ({
         </div>
       )}
 
+      {/* STEP B2: BIOMETRIC-FIRST FAST LANE PROMPT (NPCI OC-226A <= Rs.10,000) */}
+      {checkoutPhase === "biometric_prompt" && pendingCheckout && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4">
+          <div className="w-full max-w-[420px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 bg-white px-5 py-3.5">
+              <span className="text-sm font-extrabold text-[#002970]">
+                {pendingCheckout.bankCode} Bank
+              </span>
+              <div className="flex items-center gap-2">
+                <NpciUpiBadge compact />
+                <button
+                  type="button"
+                  onClick={() => setCheckoutPhase("idle")}
+                  className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between bg-[#002970] px-5 py-3 text-white">
+              <div className="truncate pr-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#00BAF2]">To</div>
+                <div className={`${seniorEase ? "text-base" : "text-sm"} font-extrabold truncate`}>
+                  {pendingCheckout.payeeName}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#00BAF2]">Paying</div>
+                <div className={`${seniorEase ? "text-lg" : "text-base"} font-extrabold tabular-nums`}>
+                  ₹{formatInr(pendingCheckout.amountInr)}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-6 text-center space-y-5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-extrabold text-emerald-800">
+                NPCI OC-226A Biometric UPI (Limit ₹10,000)
+              </div>
+
+              <div className="relative mx-auto flex h-24 w-24 items-center justify-center">
+                <span className="animate-paytm-ring absolute inset-0 rounded-full border-4 border-[#00BAF2]" />
+                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-sky-50 text-[#002970] border border-[#00BAF2]/40">
+                  <Fingerprint className="h-9 w-9 text-[#002970]" strokeWidth={1.75} />
+                </div>
+              </div>
+
+              <div>
+                <h3 className={`${seniorEase ? "text-lg" : "text-base"} font-extrabold text-[#002970]`}>
+                  Confirm ₹{formatInr(pendingCheckout.amountInr)} with Fingerprint / Face ID
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Verified low-risk transaction at trusted location. Authenticate on-device without entering UPI PIN.
+                </p>
+              </div>
+
+              {error && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-[#D92D20]">
+                  {error}
+                </div>
+              )}
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={pinSubmitting}
+                  onClick={() => void confirmBiometricPayment()}
+                  className={`w-full rounded-2xl bg-[#00BAF2] font-extrabold text-white shadow-sm hover:opacity-95 disabled:opacity-50 ${
+                    seniorEase ? "py-4 text-base" : "py-3.5 text-sm"
+                  }`}
+                >
+                  {pinSubmitting ? "Verifying Biometric..." : "Authenticate with Biometric"}
+                </button>
+                <button
+                  type="button"
+                  disabled={pinSubmitting}
+                  onClick={() => {
+                    setPinDigits("");
+                    setCheckoutPhase("upi_pin");
+                  }}
+                  className="text-xs font-bold text-[#002970] underline decoration-slate-300 hover:text-[#00BAF2]"
+                >
+                  Use UPI PIN instead
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* STEP C: AUTHENTIC NPCI 6-DIGIT UPI PIN SCREEN */}
       {checkoutPhase === "upi_pin" && pendingCheckout && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4">
@@ -2223,6 +2261,17 @@ export const ConsumerSurface: React.FC<Props> = ({
             </div>
 
             <div className="p-6 space-y-5">
+              {verdict?.auth_dispatch?.biometric_revoked && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs">
+                  <div className="font-extrabold text-[#92400E]">
+                    One-Tap Biometric Disabled for This Payment (RBI Risk-Based Step-Up)
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-medium text-amber-900">
+                    {verdict.auth_dispatch.biometric_revocation_reason}
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between">
                 <span className={`${seniorEase ? "text-sm" : "text-xs"} font-extrabold tracking-wider text-[#101828]`}>
                   ENTER 6-DIGIT UPI PIN
@@ -2389,6 +2438,10 @@ export const ConsumerSurface: React.FC<Props> = ({
                   </span>
                 </div>
                 <div className="flex justify-between">
+                  <span className="text-slate-500">Authenticated via</span>
+                  <span className="font-bold text-[#002970]">{settledReceipt.authMethodLabel}</span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-slate-500">Bank SMS Alert</span>
                   <span
                     className={`font-bold ${
@@ -2480,6 +2533,17 @@ export const ConsumerSurface: React.FC<Props> = ({
               </div>
             )}
 
+            {verdict.auth_dispatch?.biometric_revoked && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs">
+                <div className="font-extrabold text-[#92400E]">
+                  One-Tap Biometric Disabled for This Payment (RBI Risk-Based Step-Up)
+                </div>
+                <div className="mt-0.5 text-[11px] font-medium text-amber-900">
+                  {verdict.auth_dispatch.biometric_revocation_reason}
+                </div>
+              </div>
+            )}
+
             <p className={`${seniorEase ? "text-base" : "text-sm"} font-medium leading-relaxed text-pakka-ink`}>
               {verdict.vernacular_message}
             </p>
@@ -2493,7 +2557,7 @@ export const ConsumerSurface: React.FC<Props> = ({
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-pakka-navy"
               >
-                <Volume2 className="h-3.5 w-3.5 text-pakka-cyan" /> Suniye (Audio)
+                <Volume2 className="h-3.5 w-3.5 text-pakka-cyan" /> Listen in Hindi (Audio)
               </button>
               {verdict.local_explanation?.plain_hindi_reasons &&
                 verdict.local_explanation.plain_hindi_reasons.length > 0 && (
@@ -2626,30 +2690,27 @@ export const ConsumerSurface: React.FC<Props> = ({
                 <PhoneCall className="h-3.5 w-3.5" /> Talk to a Human
               </button>
 
-              {verdict.risk_tier === "HIGH" && (!verdict.polymorphic_attractor || comprehensionPassed) && (
-                <div className="flex w-full flex-wrap gap-2 pt-1 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPinIntentMode("HOLD_TO_SETTLE");
-                      setCheckoutPhase("upi_pin");
-                    }}
-                    className="flex-1 rounded-xl bg-[#D97706] px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-amber-700"
-                  >
-                    Proceed via Reversible Hold-to-Settle Vault (Safe Cool-Off)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPinIntentMode("INSTANT");
-                      setCheckoutPhase("upi_pin");
-                    }}
-                    className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[11px] font-bold text-pakka-red hover:bg-red-100"
-                  >
-                    Instant PIN Override
-                  </button>
-                </div>
-              )}
+              {verdict.risk_tier === "HIGH" &&
+                (!verdict.polymorphic_attractor || comprehensionPassed) && (
+                  <div className="flex w-full flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+                    {verdict.auth_dispatch?.method === "OUT_OF_BAND_FAMILY_COSIGN" &&
+                    cosignStatus !== "APPROVED" ? (
+                      <div className="flex-1 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-[#92400E]">
+                        Waiting for Pakka Parivar Guardian Co-Sign Approval ({cosignStatus || "PENDING"}) before UPI PIN unlocks...
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setCheckoutPhase("upi_pin")}
+                        className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-bold text-pakka-red hover:bg-red-100"
+                      >
+                        {cosignStatus === "APPROVED"
+                          ? "Guardian Approved: Continue to UPI PIN"
+                          : "Continue to UPI PIN (Informed Consent)"}
+                      </button>
+                    )}
+                  </div>
+                )}
             </div>
 
             {verdict.risk_tier === "HIGH" && (
@@ -2657,97 +2718,6 @@ export const ConsumerSurface: React.FC<Props> = ({
                 Optional Protection: Paytm Payment Protect by HDFC ERGO (from Rs.30/yr) - shown only after an alert.
               </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* STEP 5B: PROTECTED HOLD-TO-SETTLE ACTIVE MODAL */}
-      {checkoutPhase === "hold_active" && activeHoldLease && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4">
-          <div className="w-full max-w-[420px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
-            <div
-              className={`px-6 py-7 text-center text-white space-y-2.5 ${
-                activeHoldLease.status === "AUTO_ABORTED_MULE_CONVERGENCE" ||
-                activeHoldLease.status === "RECALLED_BY_USER"
-                  ? "bg-[#00B976]"
-                  : "bg-[#D97706]"
-              }`}
-            >
-              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-white/20 ring-4 ring-white/35">
-                <ShieldCheck className="h-9 w-9 text-white" />
-              </div>
-              <div className={`${seniorEase ? "text-4xl" : "text-3xl"} font-extrabold tabular-nums`}>
-                ₹{formatInr(activeHoldLease.amount_inr)}
-              </div>
-              <div className="text-sm font-extrabold">
-                {activeHoldLease.status === "AUTO_ABORTED_MULE_CONVERGENCE"
-                  ? "Auto-Aborted by Mule Daemon - Funds Returned!"
-                  : activeHoldLease.status === "RECALLED_BY_USER"
-                    ? "Recalled Safely - ₹0 Loss!"
-                    : "Protected Hold Active - Funds Safe in Your Account"}
-              </div>
-              {activeHoldLease.status === "RESERVED_HOLD" && (
-                <div className="inline-block rounded-full bg-black/20 px-3 py-1 font-mono text-xs font-bold">
-                  00:{String(activeHoldLease.remaining_seconds).padStart(2, "0")} cool-off countdown
-                </div>
-              )}
-            </div>
-
-            <div className="p-6 space-y-4">
-              <div className="rounded-2xl border border-slate-200 bg-[#F5F7FA] p-4 space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Lease ID</span>
-                  <span className="font-mono font-bold text-[#002970]">{activeHoldLease.lease_id}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Payee</span>
-                  <span className="font-bold text-pakka-ink">{activeHoldLease.payee_name}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Purpose Code</span>
-                  <span className="font-mono text-pakka-navy">{activeHoldLease.purpose_code}</span>
-                </div>
-                <div className="border-t border-slate-200 pt-2 text-[11px] font-semibold text-slate-700">
-                  {activeHoldLease.status === "RESERVED_HOLD"
-                    ? "Background Mule Watcher Monitoring Payee - Recall anytime at zero cost."
-                    : activeHoldLease.resolution_note}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                {activeHoldLease.status === "RESERVED_HOLD" ? (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await postRecallHold(activeHoldLease.lease_id, "USER");
-                      onWalletUpdated(res.wallet);
-                      setActiveHoldLease(res.lease);
-                    }}
-                    className="rounded-xl bg-[#D92D20] py-3 text-xs font-extrabold text-white hover:bg-red-700"
-                  >
-                    Recall ₹{formatInr(activeHoldLease.amount_inr)} Now
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCheckoutPhase("idle");
-                      onTabChange("passbook");
-                    }}
-                    className="rounded-xl border border-slate-300 bg-white py-3 text-xs font-extrabold text-[#002970]"
-                  >
-                    View Passbook
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setCheckoutPhase("idle")}
-                  className="rounded-xl bg-[#002970] py-3 text-xs font-extrabold text-white"
-                >
-                  Done (Monitor on Home)
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       )}

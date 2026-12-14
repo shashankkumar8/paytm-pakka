@@ -132,6 +132,8 @@ export default function App() {
   const [billCategory, setBillCategory] = useState<string | null>(null);
   const [seniorEase, setSeniorEase] = useState<boolean>(false);
   const [pakkaShieldEnabled, setPakkaShieldEnabled] = useState<boolean>(true);
+  const [inKnownSafeLocation, setInKnownSafeLocation] = useState<boolean>(true);
+  const [screenShareSuspected, setScreenShareSuspected] = useState<boolean>(false);
   const [openMenu, setOpenMenu] = useState<"bills" | "payments" | "business" | null>(null);
   const navRef = useRef<HTMLDivElement | null>(null);
 
@@ -472,13 +474,15 @@ export default function App() {
     }
   };
 
-  const handleFamilyDecision = async (decision: "APPROVE" | "REJECT") => {
+  const handleFamilyDecision = async (decision: "APPROVE" | "REJECT", triggerPanic = false) => {
     if (!cosignEnv?.pending?.request_id) return;
     try {
-      const res = await postResolveCosign(cosignEnv.pending.request_id, decision);
+      const res = await postResolveCosign(cosignEnv.pending.request_id, decision, triggerPanic);
       setCosignFeedback(
         decision === "REJECT"
-          ? "Blocked! Pre-PIN approval denied. Payment cannot proceed."
+          ? triggerPanic
+            ? "Blocked & Outbound Panic Switch Activated! Pre-PIN approval denied and outgoing debits frozen."
+            : "Blocked! Pre-PIN approval denied. Payment cannot proceed."
           : "Approved by Family Guardian. Payer can now proceed to UPI PIN."
       );
       setCosignEnv((prev) =>
@@ -489,6 +493,7 @@ export default function App() {
             }
           : prev
       );
+      void refreshCore();
     } catch (err) {
       setCosignFeedback(err instanceof Error ? err.message : "Decision failed.");
     }
@@ -555,43 +560,7 @@ export default function App() {
               Account Balance Hidden | Zero Financial Liability
             </div>
 
-            {activeHold ? (
-              <div className="rounded-2xl border-2 border-[#D97706] bg-amber-50/40 p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="px-2 py-0.5 rounded bg-[#D97706] text-white text-[10px] font-bold uppercase tracking-wide">
-                    Active Hold-to-Settle Lien ({activeHold.remaining_seconds}s)
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-500">{activeHold.lease_id}</span>
-                </div>
-                <div>
-                  <p className="text-xs text-slate-600">Funds Held Before Settlement To</p>
-                  <p className="text-lg font-extrabold text-[#101828]">{activeHold.payee_name}</p>
-                  <p className="text-3xl font-extrabold text-[#D97706] mt-1">
-                    ₹{activeHold.amount_inr.toLocaleString("en-IN")}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-white border border-amber-200 p-3 text-xs text-slate-700">
-                  <span className="font-bold text-[#D97706]">Risk Triggers: </span>
-                  {activeHold.reason_codes.join(", ") || "HIGH_RISK_HOLD"}
-                </div>
-                <div className="grid grid-cols-2 gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => handleFamilyHoldRecall(activeHold.lease_id)}
-                    className="py-3 rounded-xl bg-[#D92D20] text-white text-sm font-bold hover:bg-red-700"
-                  >
-                    Block &amp; Recall Funds
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleFamilyHoldRelease(activeHold.lease_id)}
-                    className="py-3 rounded-xl border border-slate-300 bg-white text-[#002970] text-sm font-bold hover:bg-slate-50"
-                  >
-                    Approve &amp; Settle
-                  </button>
-                </div>
-              </div>
-            ) : pending && pending.status === "PENDING" ? (
+            {pending && pending.status === "PENDING" ? (
               <div className="rounded-2xl border-2 border-[#D92D20] bg-red-50/40 p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <span className="px-2 py-0.5 rounded bg-[#D92D20] text-white text-[10px] font-bold uppercase tracking-wide">
@@ -610,21 +579,30 @@ export default function App() {
                   <span className="font-bold text-[#D92D20]">Risk Reason: </span>
                   {pending.risk_reason}
                 </div>
-                <div className="grid grid-cols-2 gap-3 pt-1">
+                <div className="space-y-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => handleFamilyDecision("REJECT")}
-                    className="py-3 rounded-xl bg-[#D92D20] text-white text-sm font-bold hover:bg-red-700"
+                    onClick={() => handleFamilyDecision("REJECT", true)}
+                    className="w-full py-3 rounded-xl bg-[#D92D20] text-white text-sm font-bold hover:bg-red-700"
                   >
-                    Block Payment
+                    Block &amp; Activate Panic Switch
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleFamilyDecision("APPROVE")}
-                    className="py-3 rounded-xl border border-slate-300 bg-white text-[#002970] text-sm font-bold hover:bg-slate-50"
-                  >
-                    Approve
-                  </button>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleFamilyDecision("REJECT", false)}
+                      className="py-2.5 rounded-xl border border-[#D92D20] bg-white text-[#D92D20] text-xs font-bold hover:bg-red-50"
+                    >
+                      Block Payment
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleFamilyDecision("APPROVE", false)}
+                      className="py-2.5 rounded-xl border border-slate-300 bg-white text-[#002970] text-xs font-bold hover:bg-slate-50"
+                    >
+                      Approve Genuine Payment
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -996,6 +974,9 @@ export default function App() {
             sandboxSignal={sandboxSignal}
             seniorEase={seniorEase}
             pakkaShieldEnabled={pakkaShieldEnabled}
+            inKnownSafeLocation={inKnownSafeLocation}
+            onToggleKnownSafeLocation={() => setInKnownSafeLocation((v) => !v)}
+            screenShareSuspected={screenShareSuspected}
             billCategory={billCategory}
             onSelectBillCategory={setBillCategory}
           />
@@ -1204,6 +1185,26 @@ export default function App() {
 
                 <div className="rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3">
                   <div>
+                    <p className="text-sm font-bold text-[#002970]">Known Safe Locations (Home / Office)</p>
+                    <p className="text-xs text-slate-600">
+                      Enables one-tap Biometric Fast-Lane under NPCI OC-226A (up to ₹10,000) when at trusted locations.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInKnownSafeLocation((v) => !v)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ${
+                      inKnownSafeLocation
+                        ? "bg-emerald-600 text-white"
+                        : "bg-slate-100 text-[#002970] border border-slate-300"
+                    }`}
+                  >
+                    {inKnownSafeLocation ? "Trusted (ON)" : "Untrusted (OFF)"}
+                  </button>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3">
+                  <div>
                     <p className="text-sm font-bold text-[#002970]">Emergency Outbound Stop-Switch</p>
                     <p className="text-xs text-slate-600">
                       Blocks all outgoing UPI debits immediately while allowing incoming credits.
@@ -1395,14 +1396,38 @@ export default function App() {
                 >
                   Simulate Incoming Coercion Call (₹35,000 Mule)
                 </button>
-                <button
-                  type="button"
-                  disabled={presenterBusy}
-                  onClick={handleSimulateMuleConvergenceOnActiveHold}
-                  className="w-full py-2.5 px-3.5 rounded-xl border border-[#D97706] bg-amber-50 text-[#92400E] font-bold text-left hover:bg-amber-100 disabled:opacity-60"
-                >
-                  Trigger Live Mule Convergence on Active Hold (Auto-Abort)
-                </button>
+                <div className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[#002970]">
+                      Simulate Active Screen-Share / Accessibility Overlay
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setScreenShareSuspected((v) => !v)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                        screenShareSuspected
+                          ? "bg-[#D92D20] text-white"
+                          : "bg-white border border-slate-300 text-slate-700"
+                      }`}
+                    >
+                      {screenShareSuspected ? "ACTIVE" : "OFF"}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[#002970]">Known Safe Location (Home / Office)</span>
+                    <button
+                      type="button"
+                      onClick={() => setInKnownSafeLocation((v) => !v)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                        inKnownSafeLocation
+                          ? "bg-emerald-600 text-white"
+                          : "bg-amber-600 text-white"
+                      }`}
+                    >
+                      {inKnownSafeLocation ? "HOME / OFFICE" : "UNTRUSTED"}
+                    </button>
+                  </div>
+                </div>
                 <a
                   href="/?mode=family"
                   target="_blank"

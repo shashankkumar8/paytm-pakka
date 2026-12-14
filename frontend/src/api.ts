@@ -31,6 +31,9 @@ export interface PaymentIntentPayload {
   keystroke_flight_cv?: number;
   paste_to_pay_ms?: number;
   screen_share_active: boolean;
+  screen_share_suspected?: boolean;
+  biometric_enabled_on_device?: boolean;
+  in_known_safe_location?: boolean;
   dot_fri_risk: boolean;
   is_verified_essential_mcc: boolean;
   odd_hour_flag: boolean;
@@ -125,6 +128,23 @@ export interface PakkaVerdict {
     plain_hindi_reasons?: string[];
     counterfactual_note: string;
   } | null;
+  tri_modal_breakdown?: {
+    stream_a_coercion: number;
+    stream_b_graph_max_sim: number;
+    stream_b_loop_hops: number;
+    stream_c_onnx_prob: number;
+    pin_gate_mode: "DIRECT_PIN" | "CALM_OVERRIDE" | "PAUSE_AND_CONFIRM" | "FAMILY_COSIGN_REQUIRED";
+  };
+  auth_dispatch?: {
+    method:
+      | "BIOMETRIC_FAST_LANE"
+      | "STANDARD_UPI_PIN"
+      | "STEP_UP_BIOMETRIC_REVOKED_PIN"
+      | "OUT_OF_BAND_FAMILY_COSIGN";
+    biometric_revoked: boolean;
+    biometric_revocation_reason: string;
+    regulatory_basis: string;
+  };
 }
 
 export interface EvaluateResponse {
@@ -178,6 +198,7 @@ export interface WalletTxn {
   sms_suppression_reason: string;
   is_new_payee?: boolean;
   action_taken?: string;
+  auth_method?: string;
   reason_codes?: string[];
 }
 
@@ -288,6 +309,8 @@ export async function postExecuteWalletPayment(body: {
   mandate_max_amount_inr?: number;
   remark?: string;
   pin: string;
+  auth_method?: "UPI_PIN" | "BIOMETRIC_ON_DEVICE";
+  biometric_verified?: boolean;
 }): Promise<{ status: string; receipt: WalletTxn; wallet: WalletState }> {
   const res = await fetch(apiUrl("/api/v1/wallet/execute-payment"), {
     method: "POST",
@@ -525,7 +548,7 @@ export interface EgoGraphEdge {
   amount_inr: number;
   age_sec: number;
   is_collect: boolean;
-  edge_type: "CAMOUFLAGE_WARMUP" | "BURST_INFLOW" | "FAST_CASHOUT";
+  edge_type: "CAMOUFLAGE_WARMUP" | "BURST_INFLOW" | "FAST_CASHOUT" | "LOOP_HOP";
 }
 
 export interface EgoGraphData {
@@ -533,6 +556,7 @@ export interface EgoGraphData {
   present_in_graph: boolean;
   nodes: EgoGraphNode[];
   edges: EgoGraphEdge[];
+  loop_hops_detected?: number;
   behavioral_vector_4d: {
     burstiness: number;
     fast_cashout: number;
@@ -711,11 +735,15 @@ export async function postCreateCosignRequest(body: {
   return res.json();
 }
 
-export async function postResolveCosign(request_id: string, decision: "APPROVE" | "REJECT") {
+export async function postResolveCosign(
+  request_id: string,
+  decision: "APPROVE" | "REJECT",
+  trigger_panic_switch = false
+) {
   const res = await fetch(apiUrl("/api/v1/wallet/cosign/resolve"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ request_id, decision }),
+    body: JSON.stringify({ request_id, decision, trigger_panic_switch }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
