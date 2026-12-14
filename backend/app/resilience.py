@@ -264,8 +264,52 @@ class System2CircuitBreaker:
             }
 
 
+class PageHinkleyDetector:
+    """Sequential change-point drift detector for sudden fraud-wave bursts."""
+
+    def __init__(self, delta: float = 0.015, threshold: float = 2.5, min_samples: int = 25) -> None:
+        self.delta = float(delta)
+        self.threshold = float(threshold)
+        self.min_samples = int(min_samples)
+        self._lock = threading.Lock()
+        self.n: int = 0
+        self.mean: float = 0.0
+        self.m_t: float = 0.0
+        self.min_m_t: float = 0.0
+
+    def update(self, x: float) -> dict[str, Any]:
+        val = float(x)
+        with self._lock:
+            self.n += 1
+            self.mean += (val - self.mean) / self.n
+            self.m_t += val - self.mean - self.delta
+            if self.m_t < self.min_m_t:
+                self.min_m_t = self.m_t
+            ph_stat = max(0.0, self.m_t - self.min_m_t)
+            alert = (self.n >= self.min_samples) and (ph_stat > self.threshold)
+            return {
+                "samples": self.n,
+                "mean": round(self.mean, 4),
+                "ph_stat": round(ph_stat, 4),
+                "threshold": self.threshold,
+                "alert": alert,
+            }
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            ph_stat = max(0.0, self.m_t - self.min_m_t)
+            alert = (self.n >= self.min_samples) and (ph_stat > self.threshold)
+            return {
+                "samples": self.n,
+                "mean": round(self.mean, 4),
+                "ph_stat": round(ph_stat, 4),
+                "threshold": self.threshold,
+                "alert": alert,
+            }
+
+
 class MRMDriftMonitor:
-    """Live RBI Dec 3, 2026 MRM tracker computing exact 10-bin training-quantile PSI and cohort parity."""
+    """Live RBI Dec 3, 2026 MRM tracker computing 10-bin training-quantile PSI, Page-Hinkley drift, and cohort parity."""
 
     def __init__(
         self,
@@ -280,12 +324,14 @@ class MRMDriftMonitor:
         self.expected_proportions = [max(float(b), 1e-4) for b in expected_proportions]
         self._lock = threading.Lock()
         self.records: deque[dict[str, Any]] = deque(maxlen=window_size)
+        self.page_hinkley = PageHinkleyDetector(delta=0.015, threshold=2.5, min_samples=25)
 
     def record(self, cohort: str, flagged: bool, latency_ms: float, prob: float) -> None:
         with self._lock:
             self.records.append(
                 {"cohort": cohort, "flagged": flagged, "latency_ms": float(latency_ms), "prob": float(prob)}
             )
+        self.page_hinkley.update(prob)
 
     def total_records(self) -> int:
         with self._lock:
@@ -343,12 +389,17 @@ class MRMDriftMonitor:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             snap = list(self.records)
+        ph_status = self.page_hinkley.status()
         if not snap:
             return {
                 "total_scored": 0,
                 "status": "WARMING_UP",
                 "psi": 0.0,
                 "psi_detail": self.compute_psi_detail([]),
+                "page_hinkley_stat": ph_status["ph_stat"],
+                "page_hinkley_threshold": ph_status["threshold"],
+                "page_hinkley_alert": ph_status["alert"],
+                "page_hinkley_samples": ph_status["samples"],
                 "overall_flagging_rate": 0.0,
                 "metro_flagging_rate": 0.0,
                 "tier3_flagging_rate": 0.0,
@@ -373,6 +424,10 @@ class MRMDriftMonitor:
             "psi_status": psi_detail["status"],
             "psi_drift_warning": psi > 0.20 and n >= 50,
             "psi_detail": psi_detail,
+            "page_hinkley_stat": ph_status["ph_stat"],
+            "page_hinkley_threshold": ph_status["threshold"],
+            "page_hinkley_alert": ph_status["alert"],
+            "page_hinkley_samples": ph_status["samples"],
             "overall_flagging_rate": round(overall_flag, 4),
             "metro_flagging_rate": round(metro_flag, 4),
             "tier3_flagging_rate": round(tier3_flag, 4),

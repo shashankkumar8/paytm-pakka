@@ -210,6 +210,7 @@ def main() -> None:
         verbose=-1,
     )
     clf.fit(X_train, y_train)
+    clf.booster_.save_model(str(MODEL_DIR / "pakka_explainer.txt"))
 
     onnx_path = MODEL_DIR / "pakka_scorer.onnx"
     onnx_model = convert_lightgbm(

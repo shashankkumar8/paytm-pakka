@@ -18,6 +18,8 @@ import numpy as np
 import onnxruntime as ort
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.conformal_rc import AdaptiveConformalRiskController
+from app.explainability import TreeShapExplainer
 from app.resilience import HotReloadBankPolicy, MRMDriftMonitor, System2CircuitBreaker
 
 MODEL_DIR = Path(__file__).resolve().parent.parent / "models"
@@ -230,6 +232,8 @@ class PakkaEngine:
             quantile_edges=self.calibration.get("psi_quantile_edges", [round(i / 10.0, 2) for i in range(11)]),
             expected_proportions=self.calibration.get("psi_expected_proportions", [0.1] * 10),
         )
+        self.conformal_rc = AdaptiveConformalRiskController()
+        self.explainer = TreeShapExplainer(MODEL_DIR / "pakka_explainer.txt")
 
     def _seed_camouflaged_mule_graph(self) -> None:
         ring_vpa = "safe.rbi.verify@ybl"
@@ -267,15 +271,22 @@ class PakkaEngine:
                 self.recent_small_txns.clear()
                 self.semantic_dedup.clear()
 
-    def _compute_proto_similarities(self, payee_vpa: str, is_new_payee: bool) -> list[float]:
+    def _compute_behavioral_vector(self, payee_vpa: str, is_new_payee: bool) -> dict[str, Any]:
         with self._state_lock:
             if payee_vpa not in self.mule_graph:
-                return [0.08, 0.08, 0.05] if is_new_payee else [0.02, 0.02, 0.01]
+                base_sims = [0.08, 0.08, 0.05] if is_new_payee else [0.02, 0.02, 0.01]
+                return {
+                    "vector": {"burstiness": 0.05, "fast_cashout": 0.0, "value_asymmetry": 0.1, "collect_ratio": 0.0},
+                    "sims": base_sims,
+                }
             in_edges = list(self.mule_graph.in_edges(payee_vpa, data=True))
             out_edges = list(self.mule_graph.out_edges(payee_vpa, data=True))
 
         if not in_edges:
-            return [0.05, 0.05, 0.05]
+            return {
+                "vector": {"burstiness": 0.0, "fast_cashout": 0.0, "value_asymmetry": 0.1, "collect_ratio": 0.0},
+                "sims": [0.05, 0.05, 0.05],
+            }
 
         now = time.time()
         recent_in = [e[2] for e in in_edges if now - e[2].get("ts", 0) <= 1800]
@@ -289,7 +300,126 @@ class PakkaEngine:
         collect_ratio = sum(1 for e in in_edges if e[2].get("is_collect")) / len(in_edges)
 
         profile = np.array([burstiness, fast_cashout, value_asymmetry, collect_ratio], dtype=np.float32)
-        return [round(_cosine_sim(profile, proto), 4) for proto in FRAUD_PROTOTYPES]
+        sims = [round(_cosine_sim(profile, proto), 4) for proto in FRAUD_PROTOTYPES]
+        return {
+            "vector": {
+                "burstiness": round(burstiness, 4),
+                "fast_cashout": round(fast_cashout, 4),
+                "value_asymmetry": round(value_asymmetry, 4),
+                "collect_ratio": round(collect_ratio, 4),
+            },
+            "sims": sims,
+        }
+
+    def _compute_proto_similarities(self, payee_vpa: str, is_new_payee: bool) -> list[float]:
+        return self._compute_behavioral_vector(payee_vpa, is_new_payee)["sims"]
+
+    def get_payee_ego_graph(self, payee_vpa: str) -> dict[str, Any]:
+        """Exports the live NetworkX temporal ego-graph and 4D ProtoCP behavioral embedding (DPDP-anonymized)."""
+        target = (payee_vpa or "safe.rbi.verify@ybl").strip() or "safe.rbi.verify@ybl"
+        now = time.time()
+
+        def _mask_node(node_id: str) -> str:
+            if node_id == target or node_id.startswith(("warmup_", "victim_", "cashout_")):
+                return node_id
+            return f"usr_{hashlib.sha256(node_id.encode('utf-8')).hexdigest()[:8]}"
+
+        with self._state_lock:
+            present = target in self.mule_graph
+            in_edges = list(self.mule_graph.in_edges(target, data=True)) if present else []
+            out_edges = list(self.mule_graph.out_edges(target, data=True)) if present else []
+            t_in = self.mule_graph.in_degree(target) if present else 0
+            t_out = self.mule_graph.out_degree(target) if present else 0
+
+        nodes_map: dict[str, dict[str, Any]] = {
+            target: {
+                "id": target,
+                "role": "TARGET_PAYEE",
+                "in_degree": int(t_in),
+                "out_degree": int(t_out),
+            }
+        }
+        edges_list: list[dict[str, Any]] = []
+
+        for src, dst, data in in_edges:
+            amt = round(float(data.get("amount", 0.0)), 2)
+            masked_src = _mask_node(str(src))
+            is_warmup = amt <= 50.0 or str(src).startswith("warmup_")
+            role = "WARMUP_PROBE" if is_warmup else "VICTIM_INFLOW"
+            edge_type = "CAMOUFLAGE_WARMUP" if is_warmup else "BURST_INFLOW"
+            if masked_src not in nodes_map:
+                nodes_map[masked_src] = {
+                    "id": masked_src,
+                    "role": role,
+                    "in_degree": 0,
+                    "out_degree": 1,
+                }
+            else:
+                nodes_map[masked_src]["out_degree"] += 1
+            edges_list.append(
+                {
+                    "source": masked_src,
+                    "target": target,
+                    "amount_inr": amt,
+                    "age_sec": round(max(0.0, now - float(data.get("ts", now))), 1),
+                    "is_collect": bool(data.get("is_collect", False)),
+                    "edge_type": edge_type,
+                }
+            )
+
+        for src, dst, data in out_edges:
+            amt = round(float(data.get("amount", 0.0)), 2)
+            masked_dst = _mask_node(str(dst))
+            if masked_dst not in nodes_map:
+                nodes_map[masked_dst] = {
+                    "id": masked_dst,
+                    "role": "CASHOUT_MULE",
+                    "in_degree": 1,
+                    "out_degree": 0,
+                }
+            else:
+                nodes_map[masked_dst]["in_degree"] += 1
+            edges_list.append(
+                {
+                    "source": target,
+                    "target": masked_dst,
+                    "amount_inr": amt,
+                    "age_sec": round(max(0.0, now - float(data.get("ts", now))), 1),
+                    "is_collect": bool(data.get("is_collect", False)),
+                    "edge_type": "FAST_CASHOUT",
+                }
+            )
+
+        binfo = self._compute_behavioral_vector(target, is_new_payee=True)
+        sims = binfo["sims"]
+        nearest_proto = int(np.argmax(sims))
+        return {
+            "payee_vpa": target,
+            "present_in_graph": present,
+            "nodes": list(nodes_map.values()),
+            "edges": edges_list,
+            "behavioral_vector_4d": binfo["vector"],
+            "proto_similarities": {
+                "pass_through_mule": sims[0],
+                "micro_probe_harvester": sims[1],
+                "collect_burst_hub": sims[2],
+            },
+            "nearest_prototype_index": nearest_proto,
+            "proto_thresholds": {
+                "metro": round(
+                    self.calibration.get("proto_thresholds", {}).get(
+                        f"metro_p{nearest_proto}", self.calibration["thresholds"]["metro"]
+                    ),
+                    4,
+                ),
+                "tier3": round(
+                    self.calibration.get("proto_thresholds", {}).get(
+                        f"tier3_p{nearest_proto}", self.calibration["thresholds"]["tier3"]
+                    ),
+                    4,
+                ),
+            },
+        }
 
     @staticmethod
     def _is_autopay_asymmetric(req: PaymentIntent) -> bool:
@@ -463,6 +593,13 @@ class PakkaEngine:
         message_hi = variants[v_idx].format(init=int(req.amount_inr), recur=recur_display)
         fallback_render_ms = round((time.perf_counter() - t_fallback_start) * 1000.0, 3)
 
+        larc_info = self.conformal_rc.larc_value_index(prob, req.amount_inr)
+        local_explanation = (
+            self.explainer.explain_transaction(features, self.calibration.get("feature_names", []))
+            if (not req.benchmark_mode and (action != "FAST_LANE" or prob >= 0.35))
+            else None
+        )
+
         in_process_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if not req.benchmark_mode:
             self.mrm_monitor.record(
@@ -481,6 +618,10 @@ class PakkaEngine:
                 "ui_salience_basis": "Research-informed adaptive color + imperative copy (no eye tracking)",
                 "probability": round(prob, 4),
                 "crc_threshold": round(threshold, 4),
+                "larc_monetary_index": larc_info["larc_monetary_index"],
+                "exposure_cap_breached": larc_info["exposure_cap_breached"],
+                "larc_detail": larc_info,
+                "local_explanation": local_explanation,
                 "reason_codes": reason_codes,
                 "proto_scores": {
                     "pass_through_mule": proto_sims[0],

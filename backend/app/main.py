@@ -21,10 +21,12 @@ from app.resilience import (
     HotReloadBankPolicy,
     IdempotencyConflictError,
     IdempotentReplayCache,
+    PageHinkleyDetector,
     System2CircuitBreaker,
     sign_evidence_pack,
     verify_signed_evidence_pack,
 )
+from app.upi_forensics import inspect_upi_uri
 from app.wallet_sim import DemoWalletStore
 
 ALLOWED_ORIGINS = os.getenv(
@@ -453,12 +455,20 @@ def run_isolated_benchmark_endpoint(req: BenchmarkRequest = BenchmarkRequest()) 
 
 @app.get("/api/v1/ops/mrm-drift-demo")
 def simulate_festival_drift_psi() -> dict:
-    """Computes real 10-bin training-quantile PSI for a simulated Diwali/payday shift without mutating live MRM counters."""
+    """Computes real 10-bin training-quantile PSI + Page-Hinkley sequential alert without mutating live MRM counters."""
     rng = random.Random(2027)
+    baseline_scores = [rng.uniform(0.01, 0.08) for _ in range(30)]
     shifted_scores = [min(0.99, max(0.0, rng.betavariate(2.8, 3.2))) for _ in range(300)]
     detail = engine.mrm_monitor.compute_psi_detail(shifted_scores)
+    ph = PageHinkleyDetector(delta=0.015, threshold=2.5, min_samples=25)
+    ph_res = {"ph_stat": 0.0, "threshold": 2.5, "alert": False}
+    for s in baseline_scores + shifted_scores:
+        ph_res = ph.update(s)
     return {
         "scenario": "Simulated Festival / Payday Distribution Shift (300 synthetic shifted scores, isolated from live MRM counters)",
+        "page_hinkley_stat": ph_res["ph_stat"],
+        "page_hinkley_threshold": ph_res["threshold"],
+        "page_hinkley_alert": ph_res["alert"],
         **detail,
     }
 
@@ -532,6 +542,26 @@ def demo_tamper() -> dict:
 @app.post("/api/v1/audit/reset-demo")
 def reset_audit_demo() -> dict:
     return ledger.reset_chain()
+
+
+class UpiUriInspectRequest(BaseModel):
+    uri: str = Field(min_length=4)
+    imported_from_gallery: bool = False
+
+
+@app.post("/api/v1/upi/inspect-uri")
+def inspect_upi_deep_link(req: UpiUriInspectRequest) -> dict:
+    return inspect_upi_uri(req.uri, imported_from_gallery=req.imported_from_gallery)
+
+
+@app.get("/api/v1/ops/graph-ego/{payee_vpa}")
+def get_temporal_ego_graph(payee_vpa: str) -> dict:
+    return engine.get_payee_ego_graph(payee_vpa)
+
+
+@app.get("/api/v1/ops/conformal-ipcw-sim")
+def simulate_conformal_ipcw() -> dict:
+    return engine.conformal_rc.simulate_delayed_feedback_comparison(n_days=20, drift_day=8)
 
 
 @app.get("/api/v1/ops/benchmark")

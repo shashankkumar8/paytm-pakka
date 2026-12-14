@@ -8,11 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app.conformal_rc import AdaptiveConformalRiskController
 from app.engine import OutboundLLMPayload, PII_PATTERNS, assert_zero_pii_egress, detect_prompt_injection
 from app.ledger_chain import SakshyaLedger
 from app.main import app, engine
 from app.rbi_2027 import ClaimInput, IncidentTxn, compute_tri_rail_claim
-from app.resilience import HotReloadBankPolicy, MRMDriftMonitor, verify_signed_evidence_pack
+from app.resilience import HotReloadBankPolicy, MRMDriftMonitor, PageHinkleyDetector, verify_signed_evidence_pack
+from app.upi_forensics import inspect_upi_uri
 
 client = TestClient(app)
 
@@ -648,3 +650,118 @@ def test_28_fail_open_enforces_50ms_hard_timeout(monkeypatch: pytest.MonkeyPatch
     health = client.get("/api/v1/health").json()
     assert health["hot_gate_timeout_ms"] == 50.0
     assert health["fail_open_events_count"] >= 1
+
+
+def test_29_upi_forensics_detects_unsigned_qr_brand_spoof_and_hidden_mandate() -> None:
+    unsigned_qr = inspect_upi_uri("upi://pay?pa=shop12@okaxis&pn=FreshMart&am=450&mc=5411&mode=02")
+    assert "UNSIGNED_MERCHANT_QR_SPOOF" in unsigned_qr["forensic_flags"]
+
+    spoof_qr = inspect_upi_uri("upi://pay?pa=refund@okaxis&pn=Paytm%20KYC%20Refund&am=1500&tn=cashback", imported_from_gallery=True)
+    assert "BRAND_IMPERSONATION_HANDLE_MISMATCH" in spoof_qr["forensic_flags"]
+    assert "GALLERY_REFUND_LURE" in spoof_qr["forensic_flags"]
+
+    mandate_trap = inspect_upi_uri("upi://mandate?pa=trap@ybl&pn=KYC+Auto&am=1&mam=499&recur=MONTHLY")
+    assert "HIDDEN_MANDATE_PARAMETER_TRAP" in mandate_trap["forensic_flags"]
+    assert mandate_trap["is_mandate"] is True
+
+    clean_qr = inspect_upi_uri("upi://pay?pa=apollo.er@hdfcbank&pn=Apollo+ER&am=5000&mc=8062&orgid=000001&sign=abc123")
+    assert clean_qr["forensic_flags"] == []
+    assert clean_qr["risk_tier"] == "LOW"
+
+    api_res = client.post(
+        "/api/v1/upi/inspect-uri",
+        json={"uri": "upi://mandate?pa=trap@ybl&am=1&mam=499&recur=MONTHLY", "imported_from_gallery": False},
+    )
+    assert api_res.status_code == 200
+    assert "HIDDEN_MANDATE_PARAMETER_TRAP" in api_res.json()["forensic_flags"]
+
+
+def test_30_larc_monetary_triage_and_exposure_cap() -> None:
+    low_amt = AdaptiveConformalRiskController.larc_value_index(0.5, 10_000.0)
+    high_amt = AdaptiveConformalRiskController.larc_value_index(0.5, 45_000.0)
+    at_cap = AdaptiveConformalRiskController.larc_value_index(0.5, 50_000.0)
+    over_cap = AdaptiveConformalRiskController.larc_value_index(0.5, 50_001.0)
+
+    assert high_amt["larc_monetary_index"] > low_amt["larc_monetary_index"]
+    assert at_cap["exposure_cap_breached"] is False
+    assert over_cap["exposure_cap_breached"] is True
+    assert over_cap["capped_exposure_inr"] == 50_000.0
+
+
+def test_31_progressive_ipcw_outperforms_naive_under_5day_delay() -> None:
+    res = client.get("/api/v1/ops/conformal-ipcw-sim")
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["daily_series"]) == 20
+    assert body["ipcw_budget_overshoot_pct"] < body["naive_budget_overshoot_pct"]
+
+
+def test_32_exact_treeshap_additivity_and_counterfactual() -> None:
+    res = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "treeshap-32",
+            "sender_id": "u_shap_32",
+            "payee_vpa": "safe.rbi.verify@ybl",
+            "amount_inr": 25000.0,
+            "qr_from_gallery": True,
+            "app_switch_blur_count": 3,
+            "vpa_pasted_flag": True,
+            "is_new_payee": True,
+            "benchmark_mode": False,
+        },
+    )
+    assert res.status_code == 200
+    verdict = res.json()["pakka_verdict"]
+    exp = verdict["local_explanation"]
+    assert exp is not None
+    assert len(exp["top_drivers"]) > 0
+    assert abs((exp["base_log_odds"] + sum(exp["all_contribs"])) - exp["raw_margin"]) < 1e-3
+    assert exp["counterfactual_note"]
+    assert verdict["larc_monetary_index"] > 0
+
+
+def test_33_page_hinkley_detects_sudden_scam_wave() -> None:
+    ph = PageHinkleyDetector(delta=0.015, threshold=2.5, min_samples=25)
+    for _ in range(30):
+        st = ph.update(0.03)
+        assert st["alert"] is False
+
+    for _ in range(25):
+        st = ph.update(0.85)
+    assert st["alert"] is True
+
+
+def test_34_live_protocp_ego_graph_endpoint() -> None:
+    res = client.get("/api/v1/ops/graph-ego/safe.rbi.verify@ybl")
+    assert res.status_code == 200
+    body = res.json()
+    edge_types = {e["edge_type"] for e in body["edges"]}
+    assert {"CAMOUFLAGE_WARMUP", "BURST_INFLOW", "FAST_CASHOUT"}.issubset(edge_types)
+    assert set(body["behavioral_vector_4d"].keys()) == {"burstiness", "fast_cashout", "value_asymmetry", "collect_ratio"}
+    assert len(body["nodes"]) >= 10
+
+
+def test_35_hot_gate_p95_stays_under_15ms_with_all_engines_active() -> None:
+    latencies: list[float] = []
+    for i in range(50):
+        flagged_case = (i % 5 == 0)
+        res = client.post(
+            "/api/v1/evaluate",
+            json={
+                "idempotency_key": f"all-engines-35-{i}",
+                "sender_id": f"u_perf35_{i}",
+                "payee_vpa": "safe.rbi.verify@ybl" if flagged_case else f"kirana_{i}@okhdfcbank",
+                "amount_inr": 15000.0 if flagged_case else 250.0,
+                "qr_from_gallery": flagged_case,
+                "app_switch_blur_count": 3 if flagged_case else 0,
+                "vpa_pasted_flag": flagged_case,
+                "is_new_payee": flagged_case,
+                "benchmark_mode": False,
+            },
+        )
+        assert res.status_code == 200
+        latencies.append(res.json()["pakka_verdict"]["in_process_latency_ms"])
+    latencies.sort()
+    p95 = latencies[int(0.95 * (len(latencies) - 1))]
+    assert p95 < 15.0

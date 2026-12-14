@@ -7,6 +7,7 @@ backend/*.db
 backend/*.db-wal
 backend/*.db-shm
 backend/models/*.onnx
+backend/models/pakka_explainer.txt
 backend/models/bank_sms_policy.json
 backend/models/crc_calibration.json
 backend/models/latency_benchmark.json
