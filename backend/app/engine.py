@@ -310,11 +310,11 @@ class PakkaEngine:
 
     def _compute_behavioral_vector(self, payee_vpa: str, is_new_payee: bool) -> dict[str, Any]:
         with self._state_lock:
-            if payee_vpa not in self.mule_graph:
-                base_sims = [0.08, 0.08, 0.05] if is_new_payee else [0.02, 0.02, 0.01]
+            present = payee_vpa in self.mule_graph
+            if not present:
                 return {
                     "vector": {"burstiness": 0.05, "fast_cashout": 0.0, "value_asymmetry": 0.1, "collect_ratio": 0.0},
-                    "sims": base_sims,
+                    "sims": [0.08, 0.08, 0.05] if is_new_payee else [0.02, 0.02, 0.01],
                 }
             in_edges = list(self.mule_graph.in_edges(payee_vpa, data=True))
             out_edges = list(self.mule_graph.out_edges(payee_vpa, data=True))
@@ -635,9 +635,12 @@ class PakkaEngine:
             llm_allowed = action == "COGNITIVE_PAUSE_15S"
 
         variants = POLYMORPHIC_MESSAGES.get(primary_code, POLYMORPHIC_MESSAGES["COERCION_MULE_RING"])
-        with self._state_lock:
-            v_idx = self.variant_counter[primary_code] % len(variants)
-            self.variant_counter[primary_code] += 1
+        if req.benchmark_mode:
+            v_idx = 0
+        else:
+            with self._state_lock:
+                v_idx = self.variant_counter[primary_code] % len(variants)
+                self.variant_counter[primary_code] += 1
         recur_display = int(req.mandate_max_amount_inr) if req.mandate_max_amount_inr > 0 else "Unspecified"
         headline_hi = POLYMORPHIC_HEADLINES.get(primary_code, POLYMORPHIC_HEADLINES["COERCION_MULE_RING"]).format(
             init=int(req.amount_inr), recur=recur_display

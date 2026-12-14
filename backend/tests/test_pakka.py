@@ -997,3 +997,138 @@ def test_46_production_spa_and_api_404_isolation() -> None:
         assert family.status_code == 200
         assert "text/html" in family.headers["content-type"]
 
+
+def test_47_hold_to_settle_reserves_lien_and_instant_user_recall_zero_loss() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    reserve = client.post(
+        "/api/v1/vault/reserve-payment",
+        json={
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "payee_name": "Cyber Desk Verification",
+            "payee_vpa": "kyc.hold.test@okicici",
+            "amount_inr": 35000.0,
+            "is_new_payee": True,
+            "hold_seconds": 25,
+            "reason_codes": ["COERCION_MULE_RING"],
+            "risk_score": 0.91,
+            "pin": "123456",
+        },
+    )
+    assert reserve.status_code == 200
+    rbody = reserve.json()
+    lease = rbody["lease"]
+    assert lease["status"] == "RESERVED_HOLD"
+    assert rbody["wallet"]["balance_inr"] == 27450.0
+    assert rbody["wallet"]["reserved_lien_inr"] == 35000.0
+
+    recall = client.post(f"/api/v1/vault/recall/{lease['lease_id']}?actor=USER")
+    assert recall.status_code == 200
+    rec_body = recall.json()
+    assert rec_body["lease"]["status"] == "RECALLED_BY_USER"
+    assert rec_body["wallet"]["balance_inr"] == 62450.0
+    assert rec_body["wallet"]["reserved_lien_inr"] == 0.0
+    assert client.get("/api/v1/audit/verify").json()["valid"] is True
+
+
+def test_48_autonomous_background_mule_convergence_auto_aborts_settlement() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    reserve = client.post(
+        "/api/v1/vault/reserve-payment",
+        json={
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "payee_name": "Fresh Mule Node",
+            "payee_vpa": "fresh.mule.converge@okaxis",
+            "amount_inr": 25000.0,
+            "is_new_payee": True,
+            "hold_seconds": 30,
+            "reason_codes": ["BEHAVIORAL_COERCION_STRESS"],
+            "risk_score": 0.84,
+            "pin": "123456",
+        },
+    )
+    assert reserve.status_code == 200
+    lease_id = reserve.json()["lease"]["lease_id"]
+
+    conv = client.post(f"/api/v1/vault/simulate-mule-convergence/{lease_id}")
+    assert conv.status_code == 200
+    cbody = conv.json()
+    assert cbody["lease"]["status"] == "AUTO_ABORTED_MULE_CONVERGENCE"
+    assert len(cbody["aborted_leases"]) >= 1
+    assert cbody["wallet"]["balance_inr"] == 62450.0
+    assert cbody["wallet"]["reserved_lien_inr"] == 0.0
+    assert client.get("/api/v1/audit/verify").json()["valid"] is True
+
+
+def test_49_hold_to_settle_clean_release_finalizes_utr_and_sms_policy() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    reserve = client.post(
+        "/api/v1/vault/reserve-payment",
+        json={
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "payee_name": "Clean Store Hold",
+            "payee_vpa": "clean.store.hold@okhdfcbank",
+            "amount_inr": 500.0,
+            "is_new_payee": True,
+            "hold_seconds": 25,
+            "reason_codes": [],
+            "risk_score": 0.15,
+            "pin": "123456",
+        },
+    )
+    assert reserve.status_code == 200
+    lease_id = reserve.json()["lease"]["lease_id"]
+
+    rel = client.post(f"/api/v1/vault/release-now/{lease_id}")
+    assert rel.status_code == 200
+    rbody = rel.json()
+    assert rbody["lease"]["status"] == "SETTLED_FINAL"
+    assert rbody["wallet"]["balance_inr"] == 61950.0
+    assert rbody["wallet"]["reserved_lien_inr"] == 0.0
+    assert rbody["receipt"]["status"] == "DEBITED"
+    assert rbody["receipt"]["sms_delivered"] is False
+
+
+def test_50_behavioral_coercion_telemetry_flags_dictated_payment() -> None:
+    client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"})
+    resp = client.post(
+        "/api/v1/evaluate",
+        json={
+            "idempotency_key": "coercion-50",
+            "sender_id": "senior_coercion_50",
+            "payee_vpa": "dictated.escrow@okicici",
+            "amount_inr": 15000.0,
+            "bank_code": "HDFC",
+            "direction": "DEBIT",
+            "channel": "UPI",
+            "sim_date": "2027-01-02",
+            "is_new_payee": True,
+            "vpa_pasted_flag": True,
+            "keystroke_flight_cv": 0.85,
+            "paste_to_pay_ms": 900.0,
+            "app_switch_count": 3,
+            "amount_edit_count": 3,
+            "benchmark_mode": False,
+        },
+    )
+    assert resp.status_code == 200
+    v = resp.json()["pakka_verdict"]
+    assert v["coercion_stress_score"] >= 0.62
+    assert "BEHAVIORAL_COERCION_STRESS" in v["reason_codes"]
+    assert v["settlement_recommendation"] == "HOLD_TO_SETTLE_LIEN"
+    assert len(v["pipeline_trace"]) == 5
+
+    # Reset cleanly after full 50-test suite
+    w = client.post("/api/v1/wallet/reset", json={"bank_code": "HDFC"}).json()
+    assert w["balance_inr"] == 62450.0
+    assert w["reserved_lien_inr"] == 0.0
+
+

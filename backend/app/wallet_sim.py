@@ -535,6 +535,7 @@ class DemoWalletStore:
             self.passbook = []
             self.sms_inbox = []
             self.active_mandates = []
+            self.trusted_contact = None
             self.pending_cosign = None
             self.panic_stop_switch_active = False
             self.merchant_credits = self._default_merchant_credits()
