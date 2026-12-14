@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Plus, Minus, Shield, ShieldCheck, User } from "lucide-react";
 import {
   EvaluateResponse,
   PaymentIntentPayload,
@@ -23,6 +24,7 @@ import {
   ConsumerTab,
   SandboxInjectionPayload,
 } from "./components/ConsumerSurface";
+import { PaytmProductLockup, PaytmUpiLogo } from "./components/PaytmBrandLogo";
 import { RiskOpsConsole } from "./components/RiskOpsConsole";
 
 interface PendingCosignEnvelope {
@@ -80,6 +82,38 @@ const DPDP_LABELS: Record<string, { title: string; desc: string; locked?: boolea
   },
 };
 
+const RECHARGE_BILL_ITEMS = [
+  "Mobile Recharge",
+  "Electricity Bill",
+  "DTH Recharge",
+  "Piped Gas Bill",
+  "Loan EMI",
+  "Insurance Premium",
+];
+
+const FOOTER_SECTIONS = [
+  {
+    id: "more",
+    title: "More about Paytm",
+    body: "Paytm Pakka runs as a fail-open pre-PIN UPI safety layer inside the TPAP checkout path, pairing synchronous ONNX scoring with user-owned 5-day recovery bundles.",
+  },
+  {
+    id: "company",
+    title: "Company",
+    body: "Designed for offline local verification with zero external telemetry dependencies, aligned with RBI June 24, 2026 Directions (RBI/2026-27/167) and DPDP Rules 2025.",
+  },
+  {
+    id: "bills",
+    title: "Recharge & pay bills",
+    body: "Mobile Prepaid & Postpaid, Electricity, DTH, Piped Gas, Loan EMI, and Insurance Premium checkouts all pass through synchronous Pre-PIN UPI Guard checks.",
+  },
+  {
+    id: "business",
+    title: "Paytm for Business",
+    body: "Din Pakka Karo combines merchant passbook settlement lookup with PIL JPEG Error Level Analysis (ELA) and EXIF metadata inspection to reject forged payment screenshots.",
+  },
+];
+
 export default function App() {
   const isFamilyMode =
     typeof window !== "undefined" &&
@@ -89,7 +123,11 @@ export default function App() {
   const [surface, setSurface] = useState<"consumer" | "ops">("consumer");
   const [consumerMode, setConsumerMode] = useState<"consumer" | "business">("consumer");
   const [consumerTab, setConsumerTab] = useState<ConsumerTab>("pay");
+  const [billCategory, setBillCategory] = useState<string | null>(null);
   const [seniorEase, setSeniorEase] = useState<boolean>(false);
+  const [pakkaShieldEnabled, setPakkaShieldEnabled] = useState<boolean>(true);
+  const [openMenu, setOpenMenu] = useState<"bills" | "payments" | "business" | null>(null);
+  const navRef = useRef<HTMLDivElement | null>(null);
 
   // Core account & policy context
   const [simDate, setSimDate] = useState<string>("2027-01-02");
@@ -112,10 +150,12 @@ export default function App() {
 
   // Drawers & modals
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
+  const [accountModalTab, setAccountModalTab] = useState<"alerts" | "qr_login">("alerts");
   const [presenterDrawerOpen, setPresenterDrawerOpen] = useState(false);
   const [familyModalOpen, setFamilyModalOpen] = useState(false);
   const [dpdpModalOpen, setDpdpModalOpen] = useState(false);
   const [humanModalOpen, setHumanModalOpen] = useState(false);
+  const [openFooterIds, setOpenFooterIds] = useState<Record<string, boolean>>({});
 
   // Family Guard standalone state
   const [cosignEnv, setCosignEnv] = useState<PendingCosignEnvelope | null>(null);
@@ -151,13 +191,24 @@ export default function App() {
       }
       if (pk?.public_key_hex) setPublicKeyHex(pk.public_key_hex);
     } catch {
-      // Offline badge in header reflects unreachable backend honestly
+      // Offline badge reflects unreachable backend honestly
     }
   }, []);
 
   useEffect(() => {
     refreshCore();
   }, [refreshCore]);
+
+  // Close navbar dropdown on outside click
+  useEffect(() => {
+    function handleOutside(e: MouseEvent) {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    }
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, []);
 
   // Keyboard shortcut Ctrl+Shift+S opens the discreet Presenter Drawer
   useEffect(() => {
@@ -191,7 +242,6 @@ export default function App() {
     };
   }, [isFamilyMode]);
 
-  // Load DPDP consent ledger when Privacy Vault opens
   const openPrivacyVault = async () => {
     setDpdpModalOpen(true);
     setDpdpMsg(null);
@@ -313,7 +363,9 @@ export default function App() {
       setLastResponse(evalRes);
       setSurface("consumer");
       setConsumerMode("consumer");
+      setBillCategory(null);
       setConsumerTab("pay");
+      setPakkaShieldEnabled(true);
       setSandboxSignal({
         type: "silent_probes_ready",
         nonce: Date.now(),
@@ -336,6 +388,7 @@ export default function App() {
   const handleSimulateCoercionCall = () => {
     setSurface("consumer");
     setConsumerMode("consumer");
+    setBillCategory(null);
     setConsumerTab("pay");
     setSandboxSignal({
       type: "coercion",
@@ -395,17 +448,11 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#F5F7FA] text-[#101828] flex flex-col">
         <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="text-xl font-extrabold tracking-tight text-[#002970]">Paytm</span>
-            <svg
-              className="w-4 h-4 text-[#00BAF2]"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              aria-hidden="true"
-            >
-              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-            </svg>
-            <span className="text-xl font-extrabold tracking-tight text-[#002970]">Pakka Parivar</span>
+          <div className="flex items-center gap-3">
+            <PaytmUpiLogo />
+            <span className="text-xs font-extrabold text-[#002970] border-l border-slate-200 pl-3">
+              Pakka Parivar
+            </span>
           </div>
           <a
             href="/"
@@ -496,100 +543,213 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] text-[#101828] flex flex-col">
-      {/* Authentic paytm.com Sticky White Navbar */}
-      <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200/80 shadow-[0_1px_2px_rgba(16,24,40,0.03)]">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
-          {/* Left: Paytm <red-heart> UPI Lockup */}
+      {/* Authentic paytm.com Sticky White Navbar with Interactive Hover/Click Dropdowns */}
+      <header
+        ref={navRef}
+        className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+      >
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+          {/* Left: Exact Paytm <heart> UPI <saffron/green chevrons> Lockup */}
           <button
             type="button"
             onClick={() => {
               setSurface("consumer");
               setConsumerMode("consumer");
+              setBillCategory(null);
               setConsumerTab("pay");
+              setOpenMenu(null);
             }}
-            className="flex items-center gap-1.5 text-left shrink-0"
+            className="flex items-center shrink-0"
           >
-            <span className="text-[22px] font-extrabold tracking-tight text-[#002970]">
-              Paytm
-            </span>
-            <svg
-              className="w-4 h-4 text-[#D92D20]"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              aria-hidden="true"
-            >
-              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-            </svg>
-            <span className="text-[19px] font-extrabold tracking-tight text-[#00BAF2]">
-              UPI
-            </span>
+            <PaytmUpiLogo />
           </button>
 
-          {/* Center Navigation Links */}
-          <nav className="hidden lg:flex items-center gap-6 text-[13px] font-bold text-[#101828]">
+          {/* Center Navigation with Working Dropdowns */}
+          <nav className="hidden lg:flex items-center gap-5 text-[13px] font-bold text-[#0F172A]">
+            {/* 1. Recharge & Bills Dropdown */}
+            <div
+              className="relative"
+              onMouseEnter={() => setOpenMenu("bills")}
+              onMouseLeave={() => setOpenMenu(null)}
+            >
+              <button
+                type="button"
+                onClick={() => setOpenMenu(openMenu === "bills" ? null : "bills")}
+                className={`inline-flex items-center gap-1 py-2 transition-colors ${
+                  billCategory ? "text-[#00BAF2]" : "hover:text-[#002970]"
+                }`}
+              >
+                <span>Recharge &amp; Bills</span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+              {openMenu === "bills" && (
+                <div className="absolute left-0 top-full pt-1 w-56 z-40">
+                  <div className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                    {RECHARGE_BILL_ITEMS.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => {
+                          setSurface("consumer");
+                          setConsumerMode("consumer");
+                          setConsumerTab("pay");
+                          setBillCategory(item);
+                          setOpenMenu(null);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-bold text-[#0F172A] hover:bg-[#F5F7FA] hover:text-[#00BAF2]"
+                      >
+                        <span>{item}</span>
+                        <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 2. Payments & Services 2-Column Cascading Dropdown */}
+            <div
+              className="relative"
+              onMouseEnter={() => setOpenMenu("payments")}
+              onMouseLeave={() => setOpenMenu(null)}
+            >
+              <button
+                type="button"
+                onClick={() => setOpenMenu(openMenu === "payments" ? null : "payments")}
+                className={`inline-flex items-center gap-1 py-2 transition-colors ${
+                  surface === "consumer" && consumerMode === "consumer" && !billCategory
+                    ? "text-[#00BAF2]"
+                    : "hover:text-[#002970]"
+                }`}
+              >
+                <span>Payments &amp; Services</span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+              {openMenu === "payments" && (
+                <div className="absolute left-0 top-full pt-1 w-[380px] z-40">
+                  <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">
+                    <div className="space-y-1 border-r border-slate-100 pr-2">
+                      <div className="px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#00BAF2]">
+                        Payments &gt;
+                      </div>
+                      {[
+                        { label: "Send Money to Anyone", tab: "pay" as ConsumerTab },
+                        { label: "Scan & Pay QR", tab: "qr" as ConsumerTab },
+                        { label: "UPI AutoPay", tab: "autopay" as ConsumerTab },
+                        { label: "Balance & History", tab: "passbook" as ConsumerTab },
+                      ].map((row) => (
+                        <button
+                          key={row.label}
+                          type="button"
+                          onClick={() => {
+                            setSurface("consumer");
+                            setConsumerMode("consumer");
+                            setBillCategory(null);
+                            setConsumerTab(row.tab);
+                            setOpenMenu(null);
+                          }}
+                          className="block w-full rounded-lg px-2 py-1.5 text-left text-xs font-bold text-[#0F172A] hover:bg-[#F5F7FA] hover:text-[#002970]"
+                        >
+                          {row.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="space-y-1 pl-1">
+                      <div className="px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#002970]">
+                        Protection &gt;
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGuardianMsg(null);
+                          setFamilyModalOpen(true);
+                          setOpenMenu(null);
+                        }}
+                        className="block w-full rounded-lg px-2 py-1.5 text-left text-xs font-bold text-[#0F172A] hover:bg-[#F5F7FA]"
+                      >
+                        Pakka Parivar Family Guard
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSurface("consumer");
+                          setConsumerMode("consumer");
+                          setBillCategory(null);
+                          setConsumerTab("passbook");
+                          setOpenMenu(null);
+                        }}
+                        className="block w-full rounded-lg px-2 py-1.5 text-left text-xs font-bold text-[#0F172A] hover:bg-[#F5F7FA]"
+                      >
+                        5-Day RBI Fraud Help
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void openPrivacyVault();
+                          setOpenMenu(null);
+                        }}
+                        className="block w-full rounded-lg px-2 py-1.5 text-left text-xs font-bold text-[#0F172A] hover:bg-[#F5F7FA]"
+                      >
+                        Privacy Vault (DPDP)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 3. Paytm for Business */}
+            <div
+              className="relative"
+              onMouseEnter={() => setOpenMenu("business")}
+              onMouseLeave={() => setOpenMenu(null)}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setSurface("consumer");
+                  setConsumerMode("business");
+                  setBillCategory(null);
+                  setOpenMenu(null);
+                }}
+                className={`inline-flex items-center gap-1 py-2 transition-colors ${
+                  surface === "consumer" && consumerMode === "business"
+                    ? "text-[#00BAF2]"
+                    : "hover:text-[#002970]"
+                }`}
+              >
+                <span>Paytm for Business</span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+              {openMenu === "business" && (
+                <div className="absolute left-0 top-full pt-1 w-60 z-40">
+                  <div className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSurface("consumer");
+                        setConsumerMode("business");
+                        setBillCategory(null);
+                        setOpenMenu(null);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-bold text-[#0F172A] hover:bg-[#F5F7FA]"
+                    >
+                      <span>Din Pakka Karo (Merchant Shield)</span>
+                      <ChevronRight className="h-3.5 w-3.5 text-[#00BAF2]" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 4. Paytm Protect -> Risk Ops Command Center */}
             <button
               type="button"
               onClick={() => {
-                setSurface("consumer");
-                setConsumerMode("consumer");
-                setConsumerTab("pay");
+                setSurface("ops");
+                setOpenMenu(null);
               }}
-              className={`py-1 transition-colors ${
-                surface === "consumer" && consumerMode === "consumer" && consumerTab === "pay"
-                  ? "text-[#00BAF2]"
-                  : "hover:text-[#002970]"
-              }`}
-            >
-              Payments &amp; UPI
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSurface("consumer");
-                setConsumerMode("consumer");
-                setConsumerTab("autopay");
-              }}
-              className={`py-1 transition-colors ${
-                surface === "consumer" && consumerMode === "consumer" && consumerTab === "autopay"
-                  ? "text-[#00BAF2]"
-                  : "hover:text-[#002970]"
-              }`}
-            >
-              AutoPay &amp; Guard
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSurface("consumer");
-                setConsumerMode("consumer");
-                setConsumerTab("passbook");
-              }}
-              className={`py-1 transition-colors ${
-                surface === "consumer" && consumerMode === "consumer" && consumerTab === "passbook"
-                  ? "text-[#00BAF2]"
-                  : "hover:text-[#002970]"
-              }`}
-            >
-              Balance &amp; History
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSurface("consumer");
-                setConsumerMode("business");
-              }}
-              className={`py-1 transition-colors ${
-                surface === "consumer" && consumerMode === "business"
-                  ? "text-[#00BAF2]"
-                  : "hover:text-[#002970]"
-              }`}
-            >
-              Paytm for Business
-            </button>
-            <button
-              type="button"
-              onClick={() => setSurface("ops")}
-              className={`py-1 transition-colors ${
+              className={`py-2 transition-colors ${
                 surface === "ops" ? "text-[#00BAF2]" : "hover:text-[#002970]"
               }`}
             >
@@ -597,18 +757,43 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Right Controls: Senior Ease, Family Guard, Risk Ops toggle, Account Pill */}
+          {/* Right Utilities: Pakka Shield Toggle, Senior Ease, Family Guard, Account Pill */}
           <div className="flex items-center gap-2 shrink-0">
             {!health && (
-              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800">
+              <span className="hidden xl:inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
                 API Offline
               </span>
             )}
+
+            {/* Signature Live "Paytm Pakka" Shield Toggle */}
+            <button
+              type="button"
+              onClick={() => setPakkaShieldEnabled((p) => !p)}
+              aria-pressed={pakkaShieldEnabled}
+              title="Toggle Paytm Pakka Pre-PIN Protection Shield ON/OFF"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition-all ${
+                pakkaShieldEnabled
+                  ? "bg-[#00BAF2] text-white border-[#00BAF2] shadow-sm"
+                  : "bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200"
+              }`}
+            >
+              {pakkaShieldEnabled ? (
+                <ShieldCheck className="h-3.5 w-3.5 text-white" />
+              ) : (
+                <Shield className="h-3.5 w-3.5 text-slate-500" />
+              )}
+              <span>Paytm Pakka: {pakkaShieldEnabled ? "ON" : "OFF"}</span>
+              {pakkaShieldEnabled && (
+                <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
+              )}
+            </button>
+
+            {/* Senior Ease Toggle */}
             <button
               type="button"
               onClick={() => setSeniorEase((s) => !s)}
               aria-pressed={seniorEase}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${
+              className={`hidden sm:inline-flex px-2.5 py-1.5 rounded-full text-xs font-bold border transition-colors ${
                 seniorEase
                   ? "bg-[#002970] text-white border-[#002970]"
                   : "bg-white text-[#002970] border-slate-200 hover:border-[#00BAF2]"
@@ -617,29 +802,36 @@ export default function App() {
             >
               Senior Ease{seniorEase ? ": ON" : ""}
             </button>
+
+            {/* Family Guard Window Link */}
             <a
               href="/?mode=family"
               target="_blank"
               rel="noreferrer"
-              className="hidden sm:inline-flex items-center px-3 py-1.5 rounded-full border border-slate-200 bg-slate-50 text-xs font-bold text-[#002970] hover:border-[#00BAF2]"
+              className="hidden md:inline-flex items-center px-2.5 py-1.5 rounded-full border border-slate-200 bg-slate-50 text-xs font-bold text-[#002970] hover:border-[#00BAF2]"
             >
               Family Guard
             </a>
+
             {surface === "ops" && (
               <button
                 type="button"
                 onClick={() => setSurface("consumer")}
-                className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#00BAF2] text-white border border-[#00BAF2]"
+                className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#002970] text-white"
               >
-                Consumer App
+                UPI Home
               </button>
             )}
+
+            {/* Signature #002970 Rounded-Full Pill with #00BAF2 User Avatar */}
             <button
               type="button"
               onClick={() => setAccountDrawerOpen(true)}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#002970] text-white text-xs font-bold hover:bg-[#001C4D] transition-colors"
+              className="flex items-center gap-2 pl-1.5 pr-3.5 py-1 rounded-full bg-[#002970] text-white text-xs font-bold hover:bg-[#001C4D] transition-colors"
             >
-              <span className="w-2 h-2 rounded-full bg-[#00BAF2]" />
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#00BAF2] text-white">
+                <User className="h-3.5 w-3.5" />
+              </span>
               <span>
                 {wallet?.bank_code || bankCode} ..4821 · ₹
                 {(wallet?.balance_inr ?? 62450).toLocaleString("en-IN")}
@@ -655,8 +847,14 @@ export default function App() {
           <ConsumerSurface
             mode={consumerMode}
             activeTab={consumerTab}
-            onTabChange={setConsumerTab}
-            onSwitchToBusiness={() => setConsumerMode("business")}
+            onTabChange={(t) => {
+              setBillCategory(null);
+              setConsumerTab(t);
+            }}
+            onSwitchToBusiness={() => {
+              setBillCategory(null);
+              setConsumerMode("business");
+            }}
             onOpenFamilySetup={() => {
               setGuardianMsg(null);
               setFamilyModalOpen(true);
@@ -674,6 +872,9 @@ export default function App() {
             onClaimGenerated={(pack) => setLatestSignedPack(pack)}
             sandboxSignal={sandboxSignal}
             seniorEase={seniorEase}
+            pakkaShieldEnabled={pakkaShieldEnabled}
+            billCategory={billCategory}
+            onSelectBillCategory={setBillCategory}
           />
         ) : (
           <div className="max-w-7xl mx-auto px-4 sm:px-6">
@@ -687,12 +888,39 @@ export default function App() {
         )}
       </main>
 
-      {/* Quiet Product Footer with Discreet Sandbox Link */}
-      <footer className="border-t border-slate-200 bg-white mt-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#475467]">
-          <div className="flex flex-wrap items-center gap-4">
-            <span className="font-bold text-[#002970]">Paytm Pakka UPI Shield</span>
-            <span>Aligned with RBI June 24, 2026 Directions &amp; DPDP Rules 2025</span>
+      {/* Authentic Collapsible Paytm Footer + Thick #00BAF2 Bottom Bar */}
+      <footer className="bg-white border-t border-slate-200 mt-10">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 divide-y divide-slate-200">
+          {FOOTER_SECTIONS.map((sec) => {
+            const isOpen = Boolean(openFooterIds[sec.id]);
+            return (
+              <div key={sec.id} className="py-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenFooterIds((prev) => ({ ...prev, [sec.id]: !prev[sec.id] }))
+                  }
+                  className="flex w-full items-center gap-2 text-left text-xs font-bold text-[#475467] hover:text-[#002970]"
+                >
+                  {isOpen ? (
+                    <Minus className="h-3.5 w-3.5 text-[#00BAF2]" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5 text-[#475467]" />
+                  )}
+                  <span>{sec.title}</span>
+                </button>
+                {isOpen && (
+                  <p className="mt-1.5 pl-5 text-xs text-slate-500 leading-relaxed">{sec.body}</p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-[#475467]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-bold text-[#002970]">© 2026 Paytm</span>
+            <span>Paytm Pakka UPI Shield</span>
             {health && (
               <span className="font-mono text-[11px] text-emerald-700">
                 ONNX Ready | Policy {health.policy_version}
@@ -720,20 +948,21 @@ export default function App() {
               className="text-slate-400 hover:text-[#002970] transition-colors"
               title="Open Sandbox Controls (Ctrl+Shift+S)"
             >
-              Sandbox Controls
+              Sandbox Controls (Ctrl+Shift+S)
             </button>
           </div>
         </div>
+        <div className="h-2.5 w-full bg-[#00BAF2]" />
       </footer>
 
-      {/* Account & Bank Alerts Slide-Over Drawer */}
+      {/* Paytm Account, Login QR & Bank Alerts Slide-Over Drawer */}
       {accountDrawerOpen && (
         <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/40 backdrop-blur-[1px]">
           <div className="w-full max-w-md bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-[#002970] text-white">
               <div>
                 <p className="text-[11px] uppercase tracking-wider text-[#00BAF2] font-bold">
-                  Linked Savings &amp; Alerts
+                  Paytm Account &amp; Alerts
                 </p>
                 <h2 className="text-base font-extrabold">
                   {wallet?.account_label || `${bankCode} Savings ..4821`}
@@ -748,131 +977,186 @@ export default function App() {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Balance & Bank Switcher */}
-              <div className="rounded-2xl bg-[#F5F7FA] border border-slate-200 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-600">Available Balance</span>
-                  <span className="text-xl font-extrabold text-[#002970]">
-                    ₹{(wallet?.balance_inr ?? 62450).toLocaleString("en-IN")}
-                  </span>
-                </div>
+            {/* Two-Tab Switcher: Alerts vs Login with Paytm QR */}
+            <div className="grid grid-cols-2 border-b border-slate-200 bg-[#F5F7FA] text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setAccountModalTab("alerts")}
+                className={`py-2.5 border-b-2 transition ${
+                  accountModalTab === "alerts"
+                    ? "border-[#00BAF2] bg-white text-[#002970]"
+                    : "border-transparent text-slate-500"
+                }`}
+              >
+                Bank Alerts &amp; Inbox
+              </button>
+              <button
+                type="button"
+                onClick={() => setAccountModalTab("qr_login")}
+                className={`py-2.5 border-b-2 transition ${
+                  accountModalTab === "qr_login"
+                    ? "border-[#00BAF2] bg-white text-[#002970]"
+                    : "border-transparent text-slate-500"
+                }`}
+              >
+                Login with Paytm QR
+              </button>
+            </div>
+
+            {accountModalTab === "qr_login" ? (
+              <div className="flex-1 overflow-y-auto p-6 flex flex-col items-center justify-center text-center space-y-5">
+                <PaytmProductLockup suffix="pakka" />
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
-                    Active Remitter Bank
-                  </label>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(["HDFC", "ICICI", "CANARA", "SBI"] as const).map((b) => (
-                      <button
-                        key={b}
-                        type="button"
-                        onClick={() => handleBankChange(b)}
-                        className={`py-1.5 rounded-lg text-xs font-bold border ${
-                          bankCode === b
-                            ? "bg-[#002970] text-white border-[#002970]"
-                            : "bg-white text-slate-700 border-slate-200"
-                        }`}
-                      >
-                        {b}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Silent-SMS Summary */}
-              {wallet && wallet.silent_window_summary.silent_debit_count > 0 && (
-                <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 space-y-1">
-                  <p className="text-xs font-extrabold text-amber-900">
-                    Silent SMS Window Active ({wallet.silent_window_summary.silent_debit_count} hidden debits)
-                  </p>
-                  <p className="text-xs text-amber-800">
-                    ₹{wallet.silent_window_summary.silent_debit_total_inr.toLocaleString("en-IN")} debited
-                    without bank SMS ({wallet.silent_window_summary.last_reason}).
-                  </p>
-                </div>
-              )}
-
-              {/* Emergency Panic Stop-Switch */}
-              <div className="rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-bold text-[#002970]">Emergency Outbound Stop-Switch</p>
-                  <p className="text-xs text-slate-600">
-                    Blocks all outgoing UPI debits immediately while allowing incoming credits.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleTogglePanicSwitch}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ${
-                    wallet?.panic_stop_switch_active
-                      ? "bg-[#D92D20] text-white"
-                      : "bg-slate-100 text-[#002970] border border-slate-300"
-                  }`}
-                >
-                  {wallet?.panic_stop_switch_active ? "ACTIVE (ON)" : "Enable"}
-                </button>
-              </div>
-
-              {/* Quick Governance Links */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAccountDrawerOpen(false);
-                    setFamilyModalOpen(true);
-                  }}
-                  className="p-3 rounded-xl border border-slate-200 text-left hover:border-[#00BAF2]"
-                >
-                  <p className="text-xs font-bold text-[#002970]">Pakka Parivar</p>
-                  <p className="text-[11px] text-slate-500">
-                    {wallet?.trusted_contact ? wallet.trusted_contact.name : "Link family guardian"}
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAccountDrawerOpen(false);
-                    openPrivacyVault();
-                  }}
-                  className="p-3 rounded-xl border border-slate-200 text-left hover:border-[#00BAF2]"
-                >
-                  <p className="text-xs font-bold text-[#002970]">DPDP Privacy Vault</p>
-                  <p className="text-[11px] text-slate-500">Manage consents &amp; erasure</p>
-                </button>
-              </div>
-
-              {/* Phone Bank SMS Inbox */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Phone Bank SMS Inbox ({wallet?.sms_inbox.length ?? 0})
+                  <h3 className="text-lg font-extrabold text-[#002970]">
+                    Login with your Paytm account
                   </h3>
-                  <span className="font-mono text-[11px] text-slate-500">{simDate}</span>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Scan with Paytm App to pair session hardware attestation
+                  </p>
                 </div>
-                {wallet && wallet.sms_inbox.length > 0 ? (
-                  <div className="space-y-2">
-                    {wallet.sms_inbox.map((sms) => (
-                      <div
-                        key={sms.sms_id}
-                        className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3 space-y-1"
-                      >
-                        <div className="flex items-center justify-between text-[11px] font-bold text-[#002970]">
-                          <span>{sms.sender}</span>
-                          <span className="font-mono text-slate-500">{sms.date}</span>
-                        </div>
-                        <p className="text-xs text-slate-700 leading-relaxed">{sms.body}</p>
-                      </div>
-                    ))}
+
+                {/* Iconic 4-Dot Horizontal Loader */}
+                <div className="flex items-center justify-center gap-2 py-1">
+                  <span className="animate-paytm-dot-1 h-2.5 w-2.5 rounded-full bg-[#002970]" />
+                  <span className="animate-paytm-dot-2 h-2.5 w-2.5 rounded-full bg-[#00BAF2]" />
+                  <span className="animate-paytm-dot-3 h-2.5 w-2.5 rounded-full bg-[#002970]" />
+                  <span className="animate-paytm-dot-4 h-2.5 w-2.5 rounded-full bg-[#00BAF2]" />
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-[#F5F7FA] p-4 shadow-inner">
+                  <img
+                    src="/api/v1/upi/sample-qr/paytm_login"
+                    alt="Login with Paytm account QR"
+                    className="h-44 w-44 rounded-lg bg-white p-2 border border-slate-200"
+                  />
+                </div>
+
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-bold text-emerald-800">
+                  Signed in locally as Rajeshwar Sharma ({bankCode} ..4821)
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                <div className="rounded-2xl bg-[#F5F7FA] border border-slate-200 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-600">Available Balance</span>
+                    <span className="text-xl font-extrabold text-[#002970]">
+                      ₹{(wallet?.balance_inr ?? 62450).toLocaleString("en-IN")}
+                    </span>
                   </div>
-                ) : (
-                  <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">
-                    No bank SMS received in inbox yet. Small debits under silent-SMS bank rules do
-                    not generate SMS alerts.
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
+                      Active Remitter Bank
+                    </label>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(["HDFC", "ICICI", "CANARA", "SBI"] as const).map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => handleBankChange(b)}
+                          className={`py-1.5 rounded-lg text-xs font-bold border ${
+                            bankCode === b
+                              ? "bg-[#002970] text-white border-[#002970]"
+                              : "bg-white text-slate-700 border-slate-200"
+                          }`}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {wallet && wallet.silent_window_summary.silent_debit_count > 0 && (
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 space-y-1">
+                    <p className="text-xs font-extrabold text-amber-900">
+                      Silent SMS Window Active ({wallet.silent_window_summary.silent_debit_count} hidden debits)
+                    </p>
+                    <p className="text-xs text-amber-800">
+                      ₹{wallet.silent_window_summary.silent_debit_total_inr.toLocaleString("en-IN")} debited
+                      without bank SMS ({wallet.silent_window_summary.last_reason}).
+                    </p>
                   </div>
                 )}
+
+                <div className="rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-[#002970]">Emergency Outbound Stop-Switch</p>
+                    <p className="text-xs text-slate-600">
+                      Blocks all outgoing UPI debits immediately while allowing incoming credits.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleTogglePanicSwitch}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ${
+                      wallet?.panic_stop_switch_active
+                        ? "bg-[#D92D20] text-white"
+                        : "bg-slate-100 text-[#002970] border border-slate-300"
+                    }`}
+                  >
+                    {wallet?.panic_stop_switch_active ? "ACTIVE (ON)" : "Enable"}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountDrawerOpen(false);
+                      setFamilyModalOpen(true);
+                    }}
+                    className="p-3 rounded-xl border border-slate-200 text-left hover:border-[#00BAF2]"
+                  >
+                    <p className="text-xs font-bold text-[#002970]">Pakka Parivar</p>
+                    <p className="text-[11px] text-slate-500">
+                      {wallet?.trusted_contact ? wallet.trusted_contact.name : "Link family guardian"}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountDrawerOpen(false);
+                      void openPrivacyVault();
+                    }}
+                    className="p-3 rounded-xl border border-slate-200 text-left hover:border-[#00BAF2]"
+                  >
+                    <p className="text-xs font-bold text-[#002970]">DPDP Privacy Vault</p>
+                    <p className="text-[11px] text-slate-500">Manage consents &amp; erasure</p>
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Phone Bank SMS Inbox ({wallet?.sms_inbox.length ?? 0})
+                    </h3>
+                    <span className="font-mono text-[11px] text-slate-500">{simDate}</span>
+                  </div>
+                  {wallet && wallet.sms_inbox.length > 0 ? (
+                    <div className="space-y-2">
+                      {wallet.sms_inbox.map((sms) => (
+                        <div
+                          key={sms.sms_id}
+                          className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3 space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-bold text-[#002970]">
+                            <span>{sms.sender}</span>
+                            <span className="font-mono text-slate-500">{sms.date}</span>
+                          </div>
+                          <p className="text-xs text-slate-700 leading-relaxed">{sms.body}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">
+                      No bank SMS received in inbox yet. Small debits under silent-SMS bank rules do
+                      not generate SMS alerts.
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       )}
@@ -898,7 +1182,6 @@ export default function App() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
-              {/* Policy Date Switch */}
               <div className="space-y-2">
                 <label className="block font-bold uppercase tracking-wider text-slate-500">
                   Policy Effective Date
@@ -925,7 +1208,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Channel & Direction */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold uppercase tracking-wider text-slate-500 mb-1.5">
@@ -971,7 +1253,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Guided Attack Simulations */}
               <div className="space-y-2.5">
                 <p className="font-bold uppercase tracking-wider text-slate-500">
                   Live Threat Walkthroughs
@@ -997,11 +1278,10 @@ export default function App() {
                   rel="noreferrer"
                   className="block w-full py-2.5 px-3.5 rounded-xl border border-slate-200 bg-[#F5F7FA] text-[#002970] font-bold hover:border-[#00BAF2]"
                 >
-                  Open Pakka Parivar Family Guard Window (?mode=family)
+                  Open Family Phone (/?mode=family)
                 </a>
               </div>
 
-              {/* Downloadable Real QR & Screenshot Artifacts */}
               <div className="space-y-2">
                 <p className="font-bold uppercase tracking-wider text-slate-500">
                   Download Real Test Artifacts (PNG)
@@ -1010,23 +1290,23 @@ export default function App() {
                   {[
                     {
                       href: "/api/v1/upi/sample-qr/safe_kirana",
-                      label: "QR: Safe Kirana Merchant (Unsigned/Saved)",
+                      label: "Safe Kirana QR",
                     },
                     {
                       href: "/api/v1/upi/sample-qr/gallery_refund_spoof",
-                      label: "QR: Gallery Refund Spoof (Paytm KYC Lure)",
+                      label: "Malicious Gallery Refund QR",
                     },
                     {
                       href: "/api/v1/upi/sample-qr/hidden_autopay_mandate",
-                      label: "QR: Hidden AutoPay Mandate (₹1 -> ₹499/mo)",
+                      label: "Hidden AutoPay QR",
                     },
                     {
                       href: "/api/v1/merchant/sample-receipt/genuine",
-                      label: "Receipt PNG: Genuine Paytm TPAP Screenshot",
+                      label: "Genuine ₹499 Receipt",
                     },
                     {
                       href: "/api/v1/merchant/sample-receipt/forged",
-                      label: "Receipt PNG: FakePay ELA-Tampered Screenshot",
+                      label: "Forged ₹499 Receipt",
                     },
                   ].map((item) => (
                     <a
@@ -1042,7 +1322,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Reset Action */}
               <div className="pt-2 border-t border-slate-200">
                 <button
                   type="button"
@@ -1050,7 +1329,7 @@ export default function App() {
                   onClick={handleResetWalletAndAudit}
                   className="w-full py-2.5 px-3.5 rounded-xl border border-slate-300 bg-slate-100 text-slate-800 font-bold hover:bg-slate-200 disabled:opacity-60"
                 >
-                  Reset Account Balance &amp; Audit Chain
+                  Reset Account &amp; Audit Chain
                 </button>
               </div>
 

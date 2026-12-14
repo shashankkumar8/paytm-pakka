@@ -13,7 +13,9 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Flame,
   History,
+  Landmark,
   Lock,
   PhoneCall,
   QrCode,
@@ -22,12 +24,16 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Store,
+  Tv,
   Upload,
   Users,
   Volume2,
   X,
+  Zap,
 } from "lucide-react";
+import { PaytmProductLockup, NpciUpiBadge } from "./PaytmBrandLogo";
 import {
   EvaluateResponse,
   PaymentIntentPayload,
@@ -79,6 +85,9 @@ interface Props {
   onClaimGenerated: (signedPack: Record<string, unknown>) => void;
   sandboxSignal: SandboxInjectionPayload | null;
   seniorEase?: boolean;
+  pakkaShieldEnabled?: boolean;
+  billCategory?: string | null;
+  onSelectBillCategory?: (cat: string | null) => void;
 }
 
 interface ClaimScenario {
@@ -206,9 +215,16 @@ export const ConsumerSurface: React.FC<Props> = ({
   onClaimGenerated,
   sandboxSignal,
   seniorEase = false,
+  pakkaShieldEnabled = true,
+  billCategory = null,
+  onSelectBillCategory,
 }) => {
   // Consumer checkout fields
   const [transferSubMode, setTransferSubMode] = useState<"mobile" | "vpa">("mobile");
+  const [billPlanType, setBillPlanType] = useState<"Prepaid" | "Postpaid">("Prepaid");
+  const [billNumber, setBillNumber] = useState("9810001122");
+  const [billOperator, setBillOperator] = useState("Jio / BSES");
+  const [billAmountInr, setBillAmountInr] = useState(299);
   const [recipientQuery, setRecipientQuery] = useState("gupta.kirana@okhdfcbank");
   const [payeeName, setPayeeName] = useState("Gupta Kirana Store");
   const [payeeVpa, setPayeeVpa] = useState("gupta.kirana@okhdfcbank");
@@ -501,6 +517,13 @@ export const ConsumerSurface: React.FC<Props> = ({
       remark: cfg.remark ?? pendingCheckout?.remark ?? remark,
     };
     setPendingCheckout(target);
+
+    if (!pakkaShieldEnabled) {
+      setLoading(false);
+      setVoiceNote("");
+      setCheckoutPhase("upi_pin");
+      return;
+    }
 
     const effectiveBlur = cfg.overrideBlurCount ?? appSwitches;
     const effectivePasted = cfg.overridePasted ?? vpaPasted;
@@ -952,7 +975,31 @@ export const ConsumerSurface: React.FC<Props> = ({
 
   // MAIN CONSUMER VIEW (AUTHENTIC PAYTM.COM LAYOUT)
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="mx-auto max-w-6xl space-y-5">
+      {/* Subtle Paytm Info Pill */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-2 text-xs text-slate-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+        <div className="flex items-center gap-2">
+          <span
+            className={`inline-flex h-2 w-2 rounded-full ${
+              pakkaShieldEnabled ? "bg-[#00B976] animate-pulse" : "bg-amber-500"
+            }`}
+          />
+          <span>
+            No KYC Required to pay using UPI on Paytm.{" "}
+            <strong className="text-[#002970]">
+              {pakkaShieldEnabled
+                ? "Protected by Paytm Pakka Pre-PIN Shield."
+                : "Pakka Pre-PIN Shield is currently OFF (Unprotected Baseline Mode)."}
+            </strong>
+          </span>
+        </div>
+        {pakkaShieldEnabled && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-800">
+            Pakka Active
+          </span>
+        )}
+      </div>
+
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-pakka-red">
           {error}
@@ -991,6 +1038,126 @@ export const ConsumerSurface: React.FC<Props> = ({
         </div>
       )}
 
+      {/* RECHARGE & BILLS SUB-HEADER ICON BAR (#002970) WHEN CATEGORY SELECTED */}
+      {billCategory && (
+        <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-sm">
+          <div className="bg-[#002970] px-6 py-4 text-white">
+            <div className="mb-3 flex items-center justify-between text-xs">
+              <span className="font-bold uppercase tracking-wider text-[#00BAF2]">
+                Recharges &amp; Bill Payments
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectBillCategory?.(null)}
+                className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold hover:bg-white/20"
+              >
+                Back to UPI Home
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+              {[
+                { label: "Mobile Recharge", icon: Smartphone, amt: 299, op: "Jio Prepaid" },
+                { label: "Electricity Bill", icon: Zap, amt: 2450, op: "BSES Rajdhani" },
+                { label: "DTH Recharge", icon: Tv, amt: 399, op: "Tata Play" },
+                { label: "Piped Gas Bill", icon: Flame, amt: 860, op: "IGL Gas" },
+                { label: "Loan EMI", icon: Landmark, amt: 4800, op: "HDFC Retail EMI" },
+                { label: "Insurance Premium", icon: Shield, amt: 1200, op: "HDFC ERGO" },
+              ].map((cat) => {
+                const Icon = cat.icon;
+                const active = billCategory === cat.label;
+                return (
+                  <button
+                    key={cat.label}
+                    type="button"
+                    onClick={() => {
+                      onSelectBillCategory?.(cat.label);
+                      setBillAmountInr(cat.amt);
+                      setBillOperator(cat.op);
+                    }}
+                    className={`flex flex-col items-center gap-1.5 rounded-xl px-2 py-2.5 text-center transition ${
+                      active ? "bg-[#00BAF2] text-white" : "hover:bg-white/10 text-white/90"
+                    }`}
+                  >
+                    <Icon className="h-5 w-5" strokeWidth={1.75} />
+                    <span className="text-[11px] font-bold leading-tight">{cat.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 p-6 md:grid-cols-12 items-end">
+            <div className="md:col-span-3 space-y-2">
+              <div className="flex gap-4 text-xs font-bold">
+                {(["Prepaid", "Postpaid"] as const).map((pt) => (
+                  <label key={pt} className="flex cursor-pointer items-center gap-1.5 text-[#002970]">
+                    <input
+                      type="radio"
+                      checked={billPlanType === pt}
+                      onChange={() => setBillPlanType(pt)}
+                      className="accent-[#00BAF2]"
+                    />
+                    {pt}
+                  </label>
+                ))}
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-slate-500">Mobile / Consumer Number</div>
+                <input
+                  value={billNumber}
+                  onChange={(e) => setBillNumber(e.target.value)}
+                  className="mt-1 w-full border-b-2 border-slate-200 pb-1.5 font-mono text-sm font-bold text-[#002970] focus:border-[#00BAF2] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="md:col-span-4 flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-sky-50 border border-sky-200 text-xs font-extrabold text-[#002970]">
+                {billOperator.slice(0, 3).toUpperCase()}
+              </div>
+              <div className="flex-1">
+                <div className="text-[11px] font-semibold text-slate-500">Operator / Biller</div>
+                <input
+                  value={billOperator}
+                  onChange={(e) => setBillOperator(e.target.value)}
+                  className="mt-1 w-full border-b-2 border-slate-200 pb-1.5 text-sm font-bold text-[#101828] focus:border-[#00BAF2] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="md:col-span-2">
+              <div className="text-[11px] font-semibold text-slate-500">Amount (₹)</div>
+              <input
+                type="number"
+                value={billAmountInr}
+                onChange={(e) => setBillAmountInr(Math.max(1, Number(e.target.value)))}
+                className="mt-1 w-full border-b-2 border-slate-200 pb-1.5 font-mono text-base font-extrabold text-[#002970] focus:border-[#00BAF2] focus:outline-none"
+              />
+            </div>
+
+            <div className="md:col-span-3">
+              <button
+                type="button"
+                onClick={() =>
+                  openCheckoutSheet({
+                    payeeName: `${billOperator} (${billCategory})`,
+                    bankingName: `${billOperator.toUpperCase()} BILLER LTD`,
+                    payeeVpa: "bses.bill@okaxis",
+                    amountInr: billAmountInr,
+                    isNewPayee: false,
+                    isVerifiedEssentialMcc: true,
+                    remark: `${billCategory} - ${billNumber}`,
+                  })
+                }
+                className="w-full rounded-xl bg-[#00BAF2] py-3 text-sm font-extrabold text-white shadow-sm hover:opacity-95"
+              >
+                Proceed to Pay ₹{formatInr(billAmountInr)}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* HERO WHITE CARD */}
       <div className="rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-sm">
         {/* Hero Top Tab Row + Paytm Pakka Lockup */}
@@ -1023,11 +1190,10 @@ export const ConsumerSurface: React.FC<Props> = ({
           </div>
 
           {/* Right Lockup matching Paytm travel */}
-          <div className="flex items-center gap-1.5 text-sm font-extrabold">
-            <span className="text-pakka-navy">Paytm</span>
-            <span className="text-pakka-cyan">pakka</span>
+          <div className="flex items-center gap-2">
+            <PaytmProductLockup suffix="pakka" />
             {panicActive && (
-              <span className="ml-2 rounded-full bg-red-100 px-2.5 py-0.5 text-[10px] font-extrabold text-pakka-red">
+              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-[10px] font-extrabold text-pakka-red">
                 PANIC STOP ACTIVE
               </span>
             )}
@@ -1349,44 +1515,74 @@ export const ConsumerSurface: React.FC<Props> = ({
           </div>
         )}
 
-        {/* TAB 3: UPI AUTOPAY */}
+        {/* TAB 3: UPI AUTOPAY (MIRRORING PAYTM AUTOMATIC PAYMENTS) */}
         {activeTab === "autopay" && (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
-              <div className="flex items-center justify-between">
-                <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
-                  PENDING MANDATE REQUEST
-                </span>
-                <span className="font-mono text-xs font-bold text-pakka-navy">₹1 Trial</span>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* Left 7 Cols: Automatic Payments Showcase + Incoming Mandate */}
+            <div className="space-y-4 lg:col-span-7">
+              <div className="rounded-2xl border border-slate-200 bg-gradient-to-br from-[#F5F7FA] to-white p-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-2 max-w-xs">
+                    <div className="text-xl font-extrabold text-[#002970]">Automatic Payments</div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Set once, verify caps before initial UPI PIN, and stop asymmetrical ₹1-to-₹499 recurring traps.
+                    </p>
+                    <div className="inline-flex items-center gap-2 rounded-full bg-[#DCFCE7] px-3 py-1 text-[11px] font-bold text-emerald-900">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[#00B976]" />
+                      <span>₹158 was paid automatically for Electricity Bill</span>
+                    </div>
+                  </div>
+
+                  {/* Floating #00BAF2 "Set an Automatic Payment" Preview Card */}
+                  <div className="rounded-xl bg-[#00BAF2] p-3.5 text-white shadow-md min-w-[200px]">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-white/85">
+                      UPI AutoPay Shield
+                    </div>
+                    <div className="mt-1 text-xs font-extrabold">Set an Automatic Payment</div>
+                    <div className="mt-2 rounded-lg bg-white/15 px-2.5 py-1.5 font-mono text-[10px]">
+                      Pre-PIN Cap Guard: ON
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="text-sm font-extrabold text-pakka-ink">
-                Pay ₹1 for KYC Cashback Verification
+
+              <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+                    PENDING MANDATE REQUEST
+                  </span>
+                  <span className="font-mono text-xs font-bold text-pakka-navy">₹1 Trial</span>
+                </div>
+                <div className="text-sm font-extrabold text-pakka-ink">
+                  Pay ₹1 for KYC Cashback Verification
+                </div>
+                <div className="text-xs text-slate-500">
+                  Payee: <span className="font-mono">kyc.cashback@okicici</span> | Recurring AutoPay ceiling: up to{" "}
+                  <strong>₹499/month</strong>
+                </div>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() =>
+                    openCheckoutSheet({
+                      payeeName: "KYC Cashback AutoPay",
+                      bankingName: "KYC CASHBACK SERVICES",
+                      payeeVpa: "kyc.cashback@okicici",
+                      amountInr: 1,
+                      isNewPayee: true,
+                      isAutoPayMandate: true,
+                      mandateMaxAmountInr: 499,
+                      remark: "",
+                    })
+                  }
+                  className="w-full rounded-xl bg-pakka-cyan py-2.5 text-xs font-extrabold text-white"
+                >
+                  Review &amp; Approve Mandate
+                </button>
               </div>
-              <div className="text-xs text-slate-500">
-                Payee: <span className="font-mono">kyc.cashback@okicici</span> | Recurring AutoPay ceiling: up to{" "}
-                <strong>₹499/month</strong>
-              </div>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() =>
-                  void startPrePinCheck({
-                    payeeName: "KYC Cashback AutoPay",
-                    payeeVpa: "kyc.cashback@okicici",
-                    amountInr: 1,
-                    isNewPayee: true,
-                    isAutoPayMandate: true,
-                    mandateMaxAmountInr: 499,
-                    remark: "",
-                  })
-                }
-                className="w-full rounded-xl bg-pakka-cyan py-2.5 text-xs font-extrabold text-white"
-              >
-                Review &amp; Approve Mandate
-              </button>
             </div>
 
-            <div className="space-y-2.5 rounded-xl border border-slate-200 p-4">
+            <div className="space-y-2.5 rounded-xl border border-slate-200 p-4 lg:col-span-5">
               <div className="text-xs font-extrabold text-pakka-navy">Active &amp; Revoked Mandates</div>
               {!wallet || wallet.active_mandates.length === 0 ? (
                 <div className="rounded-lg bg-[#F5F7FA] p-4 text-center text-xs text-slate-500">
@@ -1585,15 +1781,35 @@ export const ConsumerSurface: React.FC<Props> = ({
 
       {/* LOWER TWO-COLUMN GRID (EXACT PAYTM.COM BOTTOM ROW MIRROR) */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left 8 Cols: 6 Thin-Stroke Safety Services */}
+        {/* Left 8 Cols: 6 Thin-Stroke Safety & Recharge Services */}
         <div className="rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-sm lg:col-span-8">
           <h3 className="mb-5 text-base font-extrabold text-pakka-navy">
-            UPI Safety &amp; Protection Services
+            Recharges, Bills &amp; UPI Safety
           </h3>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {[
               {
-                label: "UPI AutoPay Guard",
+                label: "Mobile Recharge",
+                icon: Smartphone,
+                onClick: () => {
+                  onSelectBillCategory?.("Mobile Recharge");
+                  setBillAmountInr(299);
+                  setBillOperator("Jio Prepaid");
+                },
+                badge: null,
+              },
+              {
+                label: "Electricity Bill",
+                icon: Zap,
+                onClick: () => {
+                  onSelectBillCategory?.("Electricity Bill");
+                  setBillAmountInr(2450);
+                  setBillOperator("BSES Rajdhani");
+                },
+                badge: null,
+              },
+              {
+                label: "AutoPay Guard",
                 icon: Repeat,
                 onClick: () => onTabChange("autopay"),
                 badge: null,
@@ -1605,7 +1821,7 @@ export const ConsumerSurface: React.FC<Props> = ({
                 badge: wallet?.trusted_contact ? "LINKED" : null,
               },
               {
-                label: "Panic Stop-Switch",
+                label: "Panic Switch",
                 icon: Shield,
                 onClick: async () => {
                   const updated = await postSetPanicSwitch(!panicActive);
@@ -1617,18 +1833,6 @@ export const ConsumerSurface: React.FC<Props> = ({
                 label: "5-Day Fraud Help",
                 icon: FileText,
                 onClick: () => onTabChange("passbook"),
-                badge: null,
-              },
-              {
-                label: "Din Pakka Karo",
-                icon: Building2,
-                onClick: onSwitchToBusiness,
-                badge: null,
-              },
-              {
-                label: "Privacy Vault",
-                icon: Lock,
-                onClick: onOpenPrivacyVault,
                 badge: null,
               },
             ].map((tile) => {
@@ -1699,17 +1903,9 @@ export const ConsumerSurface: React.FC<Props> = ({
           <div className="w-full max-w-[420px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
             {/* Top NPCI / UPI Banner */}
             <div className="flex items-center justify-between border-b border-slate-200 bg-[#F5F7FA] px-5 py-3">
-              <div className="flex items-center gap-1 text-sm font-extrabold">
-                <span className="text-[#002970]">Paytm</span>
-                <span className="text-[#00BAF2]">pakka</span>
-              </div>
+              <PaytmProductLockup suffix="pakka" />
               <div className="flex items-center gap-2">
-                <div className="text-right leading-tight">
-                  <div className="text-[10px] font-extrabold tracking-wider text-[#002970]">
-                    UPI · UNIFIED PAYMENTS INTERFACE
-                  </div>
-                  <div className="text-[9px] font-semibold text-slate-500">Powered by NPCI</div>
-                </div>
+                <NpciUpiBadge />
                 <button
                   type="button"
                   onClick={() => setCheckoutPhase("idle")}
@@ -1825,9 +2021,7 @@ export const ConsumerSurface: React.FC<Props> = ({
                 {pendingCheckout.bankCode} Bank
               </span>
               <div className="flex items-center gap-2">
-                <span className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-extrabold tracking-wider text-[#002970]">
-                  UPI
-                </span>
+                <NpciUpiBadge compact />
                 <button
                   type="button"
                   onClick={() => {
