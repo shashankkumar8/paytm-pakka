@@ -75,6 +75,68 @@ flowchart LR
 
 ---
 
+## End-to-End Execution Flow (v2.0 Deep Engine Architecture)
+
+```text
+User Taps Pay / Scans or Uploads QR / Opens AutoPay Mandate
+  |
+  +-> [STAGE 0: UPI 2.0 URI FORENSICS & TIER-0 HYGIENE (0 to 2 ms)]
+  |     |-- UPI 2.0 Parser: inspects upi://pay & upi://mandate (mc, sign, orgid, am vs mam, mode=04)
+  |     |     -> Flags unsigned merchant QR spoofs, brand-impersonation handles, hidden mandate caps
+  |     |-- Dual Dedup: X-Idempotency-Key payload-hash replay (409 on mutation) + 60s semantic dedup
+  |     +-- Prompt-Injection & Zero-PII Gate: strips zero-width/bidi chars, folds Cyrillic/Greek
+  |           homoglyphs & leetspeak, flags Hinglish overrides, drops raw remarks/VPAs/phones
+  |
+  +-> Paytm App -> Sponsor PSP -> NPCI valadd (already in flight; 0 extra NPCI calls)
+  |
+  +-> [STAGE 1: SYNC ONNX HOT GATE (<15ms p95 in-process, ZERO LLM, fail-open at 50ms)]
+  |     |-- Atomic Bank SMS Policy (os.replace, exact <=): HDFC Jan 1 UPI <=500, ICICI Jan 7 <=500,
+  |     |     Canara Jan 1 debit <=200 / credit <=500 + rolling 15-min silent-drain velocity window
+  |     |-- Pre-PIN AutoPay Asymmetry Guard: Rs.1->499/mo, Rs.100->499/mo, micro-trials, zero caps
+  |     |-- ProtoCP Temporal Graph Lookup: 4D payee embedding [burstiness, fast_cashout,
+  |     |     value_asymmetry, collect_ratio] vs 3 fraud prototypes (Mule, Micro-Probe, Collect Hub)
+  |     |-- ONNX Runtime (Quantized LightGBM, single-threaded): fraud score s(x)
+  |     |-- Adaptive Conformal + LARC Monetary Triage: g(x,a) = s(x)*(min(a, 50000) + c_dispute)
+  |     |     evaluated against cohort & prototype cutoff tau_{c,p} (Progressive IPCW 5-day lag)
+  |     +-- Fail-Open Guard: any unexpected scorer error or >50ms stall -> HTTP 200 FAST_LANE
+  |
+  +-> [STAGE 2: ADAPTIVE PRE-PIN INTERVENTION]
+  |     |-- 98%+ Safe (FAST_LANE) -----------------> Straight to 6-Digit NPCI UPI PIN Pad (0 friction)
+  |     |-- Verified Essential MCC (SOFT_NUDGE) ---> Calm Blue Sheet + 1-Tap Emergency Override -> PIN
+  |     +-- <2% High-Risk (COGNITIVE_PAUSE_15S) ---> Blocks PIN Pad BEFORE entry:
+  |           * Exact C++ TreeSHAP (<0.5ms) + deterministic counterfactual logged for Risk Ops
+  |           * Enum-only OutboundLLMPayload(extra="forbid") behind 3-state Circuit Breaker
+  |             & independent RAAI Kill-Switch (<5ms deterministic Hindi/Hinglish template fallback)
+  |           * Imperative Red Hindi alert + Web Audio chime + 2-option comprehension check
+  |           * Actions: Auto-halt to Safe-Exit Pause | 1-Tap Mandate Revoke | Talk to a Human
+  |
+  +-> [STAGE 3: SETTLEMENT (ONLY IF USER PROCEEDS TO PIN)]
+  |     User Enters 6-Digit UPI PIN -> Sponsor PSP -> NPCI -> Bank Debit/Credit + 12-Digit UTR
+  |     (Prototype wallet_sim validates PIN/balance, applies real Bank SMS policy to Phone Inbox,
+  |      and feeds settled <=Rs.500 new-payee debits back into the 15-min silent-drain window)
+  |
+  +-> [STAGE 4: ASYNC WARM PATH & AUDIT LEDGER (OFF HOT PATH via BackgroundTasks)]
+  |     |-- SQLite WAL SHA-256 Sakshya Chain (threading.Lock + BEGIN IMMEDIATE + busy_timeout=5000)
+  |     |-- NetworkX Temporal Graph Edge Update (Kafka -> Flink -> Redis Hot Store in production)
+  |     +-- Dual Drift Monitor: 10-bin Training-Quantile PSI + streaming Page-Hinkley change-point
+  |
+  +-> [STAGE 5: POST-FRAUD 5-DAY MULTI-UTR TRI-RAIL RECOVERY (USER-INITIATED)]
+        Select debited Passbook UTRs -> Deterministic RBI June 24, 2026 calculator (Illustrations 1-3,
+        5-day clock, Rs.50k cap, 45d/60d SLA) -> Ed25519 Signed Canonical JSON (offline Web Crypto
+        verification using public key only; advisory warning logs stay user-owned by default)
+        -> 3 Separated Tracks: (1) Sponsor Bank | (2) 1930 NCRP | (3) HDFC ERGO Payment Protect
+```
+
+### Stage-by-Stage Backend Mechanics & Benchmark Isolation
+
+1. **Stage 0 (`upi_forensics.py`, `resilience.py`, `engine.py`)**: `inspect_upi_uri()` parses `upi://pay` and `upi://mandate` parameters cleanly without an LLM; `IdempotentReplayCache` replays identical retries and rejects payload mutations on reused keys with HTTP `409`; `detect_prompt_injection()` folds confusables/zero-width chars before stripping raw remarks, VPAs, and phone numbers at Tier-0.
+2. **Stage 1 (`engine.py`, `conformal_rc.py`, `main.py`)**: Evaluates `HotReloadBankPolicy` (`os.replace`, exact `<=`), pre-PIN AutoPay asymmetry rules, ProtoCP 4D behavioral similarity, quantized ONNX score `s(x)`, LARC monetary triage `g(x, a)` + Progressive IPCW adaptive thresholds, all wrapped inside a `50ms` `ThreadPoolExecutor` fail-open guard (`PRE_PIN_FAIL_OPEN_FALLBACK`).
+3. **Stage 2 (`explainability.py`, `engine.py`, `main.py`)**: On flagged/elevated intents, `TreeShapExplainer` computes exact additive C++ TreeSHAP log-odds and a deterministic single-feature counterfactual, while `OutboundLLMPayload(extra="forbid")` + `assert_zero_pii_egress()` + `System2CircuitBreaker` + RAAI Kill-Switch enforce `<5ms` zero-PII vernacular rendering (`POST /api/v1/safe-exit`, `POST /api/v1/mandate/revoke`).
+4. **Stage 3 & Stage 4 (`wallet_sim.py`, `ledger_chain.py`, `resilience.py`)**: Settled PIN payments via `POST /api/v1/wallet/execute-payment` enforce real bank SMS cutoffs into the Phone SMS Inbox and feed `<= Rs.500` new-payee debits into the 15-min rolling detector; off-hot-path `BackgroundTasks` update `SakshyaLedger` (`BEGIN IMMEDIATE` SQLite WAL SHA-256 chain), `mule_graph`, and dual drift monitoring (10-bin PSI + sequential `PageHinkleyDetector`).
+5. **Stage 5 & Isolated Benchmark (`rbi_2027.py`, `main.py`)**: `POST /api/v1/claims/rbi-2027` bundles unique passbook UTRs within the `<= Rs.50,000` ceiling and 5-calendar-day clock, computes exact RBI June 24, 2026 Illustrations 1-3, signs with Ed25519 (`ensure_ascii=False`), and keeps warnings user-owned by default (`user_consented_bank_share=False`). Load testing on `POST /api/v1/ops/run-benchmark` uses `benchmark_mode=True` to bypass ledger, MRM, and velocity state, returning `isolation_proof` with `zero_state_pollution: true`.
+
+---
+
 ## Verified Synthetic Calibration & Adversarial Test Results
 
 All model metrics below were produced by running `python scripts\train_export_onnx.py` on the synthetic 40,000-row dataset (`50% train / 25% cal / 25% test` with hard-negative/stealth-positive class overlap) and verified via `.\.venv\Scripts\pytest.exe -v`.
@@ -87,10 +149,10 @@ All model metrics below were produced by running `python scripts\train_export_on
 | Overall Legitimate Flagging Rate | `1.38%` (`0.0138`) | `< 1.80%` guardrail (`alpha = 0.0135`) | `train_export_onnx.py` + `test_15` |
 | Metro vs. Tier-3 Flagging Rates | `1.20%` vs. `1.56%` | Cohort-stratified parity | `train_export_onnx.py` + `test_15` |
 | Fairness Parity Gap (`|metro - tier3|`) | `0.36%` (`0.0036`) | `< 0.50%` (`< 0.005`) | `train_export_onnx.py` + `test_15` |
-| Batch ONNX Inference Avg Latency | `0.0015 ms` / txn | `< 15 ms` p95 end-to-end Hot Gate | `train_export_onnx.py` + `test_09` |
+| Batch ONNX Inference Avg Latency | `0.0029 ms` / txn | `< 15 ms` p95 end-to-end Hot Gate | `train_export_onnx.py` + `test_09` |
 | 10-Bin Training-Quantile PSI Baseline | `0.0988` to `0.10185` per bin | Balanced `~0.10` across all 10 quantile bins | `train_export_onnx.py` + `test_15` |
 | ONNX Numerical Parity vs. LightGBM | Exact match (`rtol=1e-4, atol=1e-5`) | Zero conversion drift | `train_export_onnx.py` |
-| Adversarial Pytest Suite | `35 passed, 1 warning in 11.65s` | 35/35 green (RBI math, UPI forensics, TreeSHAP, LARC+IPCW, Page-Hinkley, ProtoCP, 50ms fail-open) | `pytest -v` (`test_01` - `test_35`) |
+| Adversarial Pytest Suite | `35 passed, 1 warning in 13.49s` | 35/35 green (RBI math, UPI forensics, TreeSHAP, LARC+IPCW, Page-Hinkley, ProtoCP, 50ms fail-open) | `pytest -v` (`test_01` - `test_35`) |
 | Frontend TypeScript + Vite Build | Exit code `0` | Zero TypeScript, Vite, or Tailwind v3 errors | `npm run build` |
 
 ---
