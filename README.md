@@ -135,16 +135,6 @@ The frontend (`frontend/src/App.tsx`) enforces a clean role separation between e
 
 ---
 
-## 2.5-Minute Demo Walkthrough
-
-1. **0:00 - 0:30 | Healthy Fast Lane vs. Jan 2027 Silent-SMS Blindspot**: On **Consumer / Merchant**, confirm the backend online banner (`GET /api/v1/health`). With date set to `Jan 2 (HDFC/Canara Off)`, run a normal low-risk kirana payment (`FAST_LANE`), then click the 3x `Rs.499` silent-drain burst preset to show `HDFC UPI debit SMS silent for <= Rs.500` catching clustered micro-drains before PIN entry.
-2. **0:30 - 1:00 | AutoPay Trap, Hospital Override & Safe-Exit**: Trigger an AutoPay trap (`Rs.1 -> Rs.499/mo`) and test the 2-option active comprehension check. Switch to a verified essential hospital MCC to demonstrate **Calm Blue** salience with `1-Tap Emergency Override`, then test **Safe-Exit Pause** and **Talk to a Human** escalation.
-3. **1:00 - 1:35 | 5-Day Multi-UTR RBI Tri-Rail Claim Pack**: Open the **5-Day Recovery** tab, bundle multiple UTRs within the `<= Rs.50,000` gross-loss ceiling, and generate an Ed25519-signed claim pack showing separate tracks for Sponsor PSP Bank, `1930`/NCRP, and HDFC ERGO Payment Protect plus exact RBI 65/10/10 math and non-binding disclaimer.
-4. **1:35 - 2:10 | Risk Ops Console: Zero-PII, Kill-Switch & Benchmark Isolation**: Switch to **Risk Ops Console**. Show enum-only `OutboundLLMPayload` (zero VPA/phone/remark), toggle the RAAI **Kill-Switch** (`<5ms` deterministic fallback), trigger **Festival PSI Drift** (`10-bin quantile PSI`), and run the **500-Req Isolated Benchmark** (`zero_state_pollution: true`).
-5. **2:10 - 2:30 | Offline Ed25519 Verification & SQLite WAL Tamper Recovery**: Open **Crypto & Audit**, verify the generated pack 100% offline in browser Web Crypto, click **Tamper 1 Row** to trigger `CHAIN_TAMPER_DETECTED`, and click **Reset Chain** to restore a clean `CHAIN_VERIFIED` ledger.
-
----
-
 ## Windows PowerShell Quick Start
 
 ```powershell
@@ -196,3 +186,17 @@ python scripts\stress_benchmark.py
 | 17 | `POST` | `/api/v1/audit/demo-tamper` | Mutates latest SQLite WAL row payload in place to demonstrate tamper detection |
 | 18 | `POST` | `/api/v1/audit/reset-demo` | Clears `sakshya_events` inside `BEGIN IMMEDIATE` transaction for clean demo restarts |
 | 19 | `GET` | `/api/v1/ops/benchmark` | Returns full `crc_calibration.json` calibration summary loaded by `PakkaEngine` |
+
+---
+
+## Submission Metadata & Governance Notice
+
+| Field | Details |
+|---|---|
+| **Project** | Paytm Pakka (v2.0) - Pre-PIN UPI Trust Layer & 5-Day Recovery Copilot |
+| **Event & Track** | Paytm Build for India AI Hackathon (Gurugram Edition) - Theme 7: Cross-Cutting Plays |
+| **Team** | Aliens (Shashank Tomar, Shashank Kumar) |
+| **Repository** | `https://github.com/shashankkumar8/paytm-pakka` |
+| **Verification Baseline** | 18/18 adversarial pytest cases passing; TypeScript + Vite production build verified |
+
+**Regulatory & Trademark Disclaimer:** This repository is an independent technical RFC prototype prepared for hackathon evaluation and is not an official product, endorsement, or production release of One97 Communications Limited (Paytm), NPCI, RBI, or HDFC ERGO. All statutory estimates follow RBI Directions of June 24, 2026 (effective January 1, 2027) as non-binding user documentation aids; references to RBI's November 23, 2026 draft safeguards note that rules are not yet final, and AI governance controls align voluntarily with RBI's December 2026 Model Risk Management and Responsible AI guidance. All third-party names and handles belong to their respective owners.
