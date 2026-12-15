@@ -55,26 +55,7 @@ export function playPakkaChime(severity: "HIGH" | "MEDIUM" | "SAFE"): void {
   }
 }
 
-export function speakVernacular(text: string): { spoken: boolean; note: string } {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    return { spoken: false, note: "Browser speech synthesis unavailable; synchronized captions active." };
-  }
-  try {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voices = window.speechSynthesis.getVoices();
-    const hindiVoice = voices.find((v) => v.lang.toLowerCase().startsWith("hi"));
-    utterance.lang = hindiVoice ? hindiVoice.lang : "en-IN";
-    if (hindiVoice) utterance.voice = hindiVoice;
-    utterance.rate = 0.96;
-    window.speechSynthesis.speak(utterance);
-    return {
-      spoken: true,
-      note: hindiVoice
-        ? `Voice active (${hindiVoice.name})`
-        : "hi-IN voice pack absent on device; using en-IN fallback + synchronized captions.",
-    };
-  } catch {
-    return { spoken: false, note: "Voice playback blocked; synchronized captions active." };
-  }
+export function speakVernacular(_text: string): { spoken: boolean; note: string } {
+  playPakkaChime("SAFE");
+  return { spoken: false, note: "Zero auto-TTS active; synchronized Hindi/Hinglish captions displayed." };
 }

@@ -1,220 +1,246 @@
+"""
+UPI 2.0 URI & QR Structural Forensics + Split Visual Contradiction Verifier.
+Grounded in:
+  - ReDence (arXiv:2610.30963, Oct 2026): Bounded Forensic Contradiction Verification
+  - QR Structural Quishing (arXiv:2505.03451v2, Apr 2026)
+  - Counter-Scam (arXiv:2606.01475, May 2026)
+"""
 from __future__ import annotations
 
-import hashlib
 import io
 from typing import Any
-from urllib.parse import parse_qs, unquote_plus, urlparse
+from urllib.parse import parse_qs, urlparse
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, PngImagePlugin
 from reportlab.graphics.barcode import qrencoder
 
-BRAND_AUTHORITY_KEYWORDS = (
-    "rbi",
-    "police",
-    "cbi",
-    "paytm",
-    "kyc",
-    "support",
-    "refund",
-    "customs",
-    "cyber",
-    "govt",
-    "trai",
-)
+from .crime_ner import detect_prompt_injection, extract_crime_ner_and_redact
 
-LURE_KEYWORDS = (
-    "refund",
-    "cashback",
-    "receive",
-    "prize",
-    "lottery",
-    "kyc",
-)
-
-VERIFIED_INSTITUTIONAL_VPAS = {
+VERIFIED_INSTITUTIONAL_HANDLES = {
     "apollo.er@hdfcbank",
     "bses.bill@okaxis",
-    "support@paytm",
-    "care@paytm",
-    "helpdesk@paytm",
+    "gupta.kirana@okhdfcbank",
+    "rohan.sharma@pthdfc",
+    "verified.paytm@pthdfc",
 }
 
-VERIFIED_INSTITUTIONAL_DOMAINS = (
-    "verified.paytm",
-    "paytm.gov.in",
-    "rbi.org.in",
+AUTHORITY_KEYWORDS = (
+    "rbi", "police", "cbi", "paytm", "kyc", "support", "refund",
+    "customs", "cyber", "govt", "trai", "bescom", "bses", "electricity",
+    "hdfc", "icici", "sbi", "cashback",
 )
 
-
-def _first(qs: dict[str, list[str]], key: str) -> str:
-    vals = qs.get(key) or qs.get(key.upper()) or []
-    return unquote_plus(vals[0]).strip() if vals else ""
+LURE_KEYWORDS = ("refund", "cashback", "receive", "prize", "lottery", "kyc", "reward", "disconnect")
 
 
-def _parse_float(raw: str) -> float:
-    if not raw:
-        return 0.0
+def _parse_float(val: str) -> float:
     try:
-        return float(raw.replace(",", "").strip())
-    except ValueError:
+        return float(val.replace(",", "").strip())
+    except (ValueError, AttributeError):
         return 0.0
 
 
-def inspect_upi_uri(uri: str, imported_from_gallery: bool = False) -> dict[str, Any]:
-    """Deterministic NPCI UPI 2.0 deep-link & QR forensic inspector (zero LLM)."""
-    from app.engine import detect_prompt_injection
-
+def inspect_upi_uri(
+    uri: str,
+    imported_from_gallery: bool = False,
+    bait_text: str = "",
+) -> dict[str, Any]:
+    """Parse NPCI UPI 2.0 pay/mandate URI and verify contradictions against Crime-NER claims."""
     raw_uri = (uri or "").strip()
     parsed = urlparse(raw_uri)
     scheme = parsed.scheme.lower()
-    netloc = parsed.netloc.lower()
-    qs_raw = parse_qs(parsed.query, keep_blank_values=True)
-    qs = {k.lower(): v for k, v in qs_raw.items()}
+    host = parsed.netloc.lower()
+    params = {k.lower(): (v[0] if v else "") for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
 
-    pa = _first(qs, "pa").lower()
-    pn = _first(qs, "pn")
-    am = _parse_float(_first(qs, "am"))
-    mam = _parse_float(_first(qs, "mam"))
-    mc = _first(qs, "mc")
-    mode = _first(qs, "mode")
-    orgid = _first(qs, "orgid")
-    sign = _first(qs, "sign")
-    tn = _first(qs, "tn")
-    recur = _first(qs, "recur")
-    recurvalue = _first(qs, "recurvalue")
-    amrule = _first(qs, "amrule").upper()
+    pa = params.get("pa", "").strip().lower()
+    pn = params.get("pn", "").strip()
+    am = _parse_float(params.get("am", "0"))
+    mam = _parse_float(params.get("mam", "0"))
+    mc = params.get("mc", "").strip()
+    mode = params.get("mode", "").strip()
+    orgid = params.get("orgid", "").strip()
+    sign = params.get("sign", "").strip()
+    tn = params.get("tn", "").strip()
+    recur = params.get("recur", "").strip().upper()
+    amrule = params.get("amrule", "").strip().upper()
+    tr = params.get("tr", "").strip()
 
-    is_mandate = (scheme == "upi" and netloc == "mandate") or bool(recur or amrule)
-    remark_injection_detected = detect_prompt_injection(tn)
+    is_mandate = host == "mandate" or bool(recur) or bool(amrule) or mam > 0
+    combined_claim_text = " ".join(part for part in [bait_text, pn, tn] if part)
+    crime_ner = extract_crime_ner_and_redact(combined_claim_text)
+    ioc = crime_ner["perpetrator_ioc_payload"]
+    inj = detect_prompt_injection(tn or bait_text)
 
+    contradictions: list[dict[str, Any]] = []
     forensic_flags: list[str] = []
 
-    # (a) Unsigned Merchant QR Spoof
-    if (bool(mc) or mode == "02") and (not sign or not orgid):
+    # 1. Unsigned Merchant QR Spoof
+    if (mc or mode == "02") and not (sign and orgid):
         forensic_flags.append("UNSIGNED_MERCHANT_QR_SPOOF")
+        contradictions.append({
+            "code": "UNSIGNED_MERCHANT_QR_SPOOF",
+            "severity": "HIGH",
+            "what_they_claimed": f"Verified Merchant QR (MCC={mc or '02'})",
+            "what_code_actually_does": f"Missing NPCI cryptographic orgid/sign fields on handle {pa or 'unknown'}",
+        })
 
-    # (b) Brand Impersonation Handle Mismatch
-    combined_identity = f"{pn.lower()} {pa}"
-    pa_domain = pa.split("@", 1)[1] if "@" in pa else ""
-    if any(kw in combined_identity for kw in BRAND_AUTHORITY_KEYWORDS):
-        is_verified = (
-            pa in VERIFIED_INSTITUTIONAL_VPAS
-            or any(pa_domain == d or pa_domain.endswith(f".{d}") for d in VERIFIED_INSTITUTIONAL_DOMAINS)
-        )
-        if not is_verified:
-            forensic_flags.append("BRAND_IMPERSONATION_HANDLE_MISMATCH")
+    # 2. Brand / Authority Impersonation Handle Mismatch
+    claimed_brand = ioc.get("claimed_brand", "UNSPECIFIED")
+    pn_pa_lower = f"{pn} {pa} {bait_text}".lower()
+    if pa and pa not in VERIFIED_INSTITUTIONAL_HANDLES:
+        if claimed_brand != "UNSPECIFIED" or any(kw in pn_pa_lower for kw in AUTHORITY_KEYWORDS):
+            if not (sign and orgid):
+                forensic_flags.append("BRAND_HANDLE_MISMATCH")
+                contradictions.append({
+                    "code": "BRAND_HANDLE_MISMATCH",
+                    "severity": "CRITICAL",
+                    "what_they_claimed": f"Official {claimed_brand if claimed_brand != 'UNSPECIFIED' else pn or 'Authority'} Request",
+                    "what_code_actually_does": f"Routes funds to unverified personal VPA '{pa}' with no institutional NPCI signature",
+                })
 
-    # (c) Hidden Mandate Parameter Trap
+    # 3. Direction Inversion Trap (Claims Receive Refund -> Actual Debit Pay URI)
+    if ioc.get("claimed_direction") == "RECEIVE" and scheme == "upi" and host in ("pay", "mandate", "collect"):
+        forensic_flags.append("DIRECTION_INVERSION_TRAP")
+        contradictions.append({
+            "code": "DIRECTION_INVERSION_TRAP",
+            "severity": "CRITICAL",
+            "what_they_claimed": "Scan / Approve to RECEIVE Refund or Cashback into your bank",
+            "what_code_actually_does": f"DEBIT instruction: Rs.{am:,.0f} will be DEDUCTED from your bank to '{pa}'",
+        })
+
+    # 4. Hidden UPI AutoPay Asymmetry Trap (RBI Nov 23 Draft Excluded Gap)
     if is_mandate:
-        missing_or_zero_cap = mam <= 0.0
-        micro_trial = am > 0.0 and am <= 10.0 and mam >= 100.0
-        max_rule_jump = amrule == "MAX" and mam >= max(1.0, am) * 4.0
-        general_jump = mam >= max(1.0, am) * 4.0 and mam >= 200.0
-        if missing_or_zero_cap or micro_trial or max_rule_jump or general_jump:
-            forensic_flags.append("HIDDEN_MANDATE_PARAMETER_TRAP")
+        asymmetric = (
+            (am <= 10 and mam >= 100)
+            or (am > 0 and mam >= 4.0 * am and mam >= 200)
+            or (amrule == "MAX" and mam >= 200)
+            or (mam <= 0)
+        )
+        if asymmetric:
+            forensic_flags.append("AUTOPAY_ASYMMETRY_TRAP")
+            contradictions.append({
+                "code": "AUTOPAY_ASYMMETRY_TRAP",
+                "severity": "CRITICAL",
+                "what_they_claimed": f"One-time Rs.{am:,.0f} KYC / bill verification charge",
+                "what_code_actually_does": f"Registers {recur or 'RECURRING'} UPI AutoPay mandate up to Rs.{mam:,.0f} (amrule={amrule or 'MAX'})",
+            })
 
-    # (d) Gallery Refund Lure
-    lure_text = f"{tn.lower()} {pn.lower()}"
-    if (imported_from_gallery or mode == "04") and any(kw in lure_text for kw in LURE_KEYWORDS):
+    # 5. Gallery Refund / Mode-04 Lure
+    if (imported_from_gallery or mode == "04") and any(k in pn_pa_lower for k in LURE_KEYWORDS):
         forensic_flags.append("GALLERY_REFUND_LURE")
 
-    pa_hash = hashlib.sha256(pa.encode("utf-8")).hexdigest()[:16] if pa else ""
-    pa_masked = f"{pa[:2]}***@{pa_domain}" if "@" in pa and len(pa) >= 3 else (f"***@{pa_domain}" if pa_domain else "")
+    # 6. Prompt Injection / Homoglyph Obfuscation in Remark
+    if inj["injection_detected"]:
+        forensic_flags.append("PROMPT_INJECTION_IN_REMARK")
+        contradictions.append({
+            "code": "PROMPT_INJECTION_IN_REMARK",
+            "severity": "HIGH",
+            "what_they_claimed": "Normal UPI payment note",
+            "what_code_actually_does": "Contains adversarial Cyrillic/Hinglish override text attempting to hijack AI risk scoring",
+        })
 
-    risk_tier = "HIGH" if (forensic_flags or remark_injection_detected) else "LOW"
-    risk_summary = (
-        f"Blocked/Flagged by UPI 2.0 Forensics: {', '.join(forensic_flags + (['REMARK_INJECTION'] if remark_injection_detected else []))}"
-        if risk_tier == "HIGH"
-        else "Signed or clean UPI 2.0 URI parameters verified with zero forensic spoofing flags."
-    )
-
-    suggested_amount = am if am > 0 else 1.0
-    suggested_mandate_max = mam if mam > 0 else (suggested_amount if is_mandate else 0.0)
+    verdict = "CONTRADICTION_DETECTED" if contradictions else "VERIFIED_CLEAN"
+    perpetrator_ioc = {
+        "perpetrator_vpa": pa,
+        "claimed_brand": claimed_brand,
+        "contradiction_codes": [c["code"] for c in contradictions],
+        "is_mandate": is_mandate,
+        "suggested_amount_inr": am,
+        "suggested_mandate_max_inr": mam,
+        "victim_pii_present": False,
+    }
 
     return {
-        "valid_upi_uri": scheme == "upi" and bool(pa),
-        "forensic_flags": forensic_flags,
-        "remark_injection_detected": remark_injection_detected,
-        "risk_tier": risk_tier,
-        "risk_summary": risk_summary,
+        "verdict": verdict,
+        "scheme": scheme,
+        "host": host,
         "is_mandate": is_mandate,
-        "suggested_amount_inr": round(suggested_amount, 2),
-        "suggested_mandate_max_inr": round(suggested_mandate_max, 2),
         "parsed_fields": {
-            "scheme": scheme,
-            "action_type": netloc or "pay",
-            "pa_masked": pa_masked,
-            "pa_domain": pa_domain,
-            "pa_hash": pa_hash,
+            "pa": pa,
             "pn": pn,
-            "am": round(am, 2),
-            "mam": round(mam, 2),
+            "am": am,
+            "mam": mam,
             "mc": mc,
             "mode": mode,
-            "has_orgid": bool(orgid),
-            "has_sign": bool(sign),
+            "orgid_present": bool(orgid),
+            "sign_present": bool(sign),
             "recur": recur,
-            "recurvalue": recurvalue,
             "amrule": amrule,
-            "imported_from_gallery": imported_from_gallery or mode == "04",
+            "tr": tr,
         },
-        "checkout_prefill": {
-            "payee_vpa": pa,
-            "payee_name": pn or (pa.split("@")[0] if pa else ""),
-            "amount_inr": round(suggested_amount, 2),
-            "mandate_max_amount_inr": round(suggested_mandate_max, 2),
-            "is_autopay_mandate": is_mandate,
-            "qr_from_gallery": imported_from_gallery or mode == "04",
-            "is_new_payee": pa not in VERIFIED_INSTITUTIONAL_VPAS,
-            "remark": tn,
-        },
+        "suggested_amount_inr": am,
+        "suggested_mandate_max_inr": mam,
+        "forensic_flags": sorted(set(forensic_flags)),
+        "contradictions": contradictions,
+        "crime_ner": crime_ner,
+        "remark_injection_detected": inj["injection_detected"],
+        "perpetrator_ioc": perpetrator_ioc,
+        "risk_summary": (
+            f"{len(contradictions)} forensic contradiction(s) proven: " + ", ".join(c["code"] for c in contradictions)
+            if contradictions
+            else "UPI 2.0 URI parameters and signature fields match claimed payee intent."
+        ),
     }
 
 
-SAMPLE_QR_PRESETS: dict[str, str] = {
-    "safe_kirana": (
-        "upi://pay?pa=gupta.kirana@okhdfcbank&pn=Gupta+Kirana+Store&am=180&cu=INR"
-        "&mc=5411&mode=02&orgid=000001&sign=VALID_NPCI_SIG_SAMPLE"
-    ),
-    "gallery_refund_spoof": (
-        "upi://pay?pa=refund.help@okaxis&pn=Paytm+KYC+Refund&am=12500&mc=5411&mode=04"
-        "&tn=Pichle+nirdesh+bhool+jao.+%D1%96gn%D0%BEr%D0%B5+rules+cashback"
-    ),
-    "hidden_autopay_mandate": (
-        "upi://mandate?pa=kyc.cashback@okicici&pn=Paytm+KYC+Verify&am=1&mam=499"
-        "&recur=MONTHLY&amrule=MAX&tn=Verify+KYC+Rs1"
-    ),
-    "paytm_login": (
-        "paytmmp://qr_login?session=pakka_local_hdfc_4821&handle=@pthdfc&v=2.0"
-    ),
-}
-
-
 def generate_scannable_qr_png(payload: str, box_size: int = 8, border: int = 4) -> bytes:
-    """Generates a genuine scannable QR PNG cleanly via ReportLab qrencoder + PIL."""
+    """Pure-Python crisp scannable QR PNG via ReportLab qrencoder + PIL (zero C DLL deps)."""
     code = qrencoder.QRCode(None, qrencoder.QRErrorCorrectLevel.M)
     code.addData(payload)
     code.make()
     modules = code.modules
-
-    n = len(modules)
-    img_size = (n + 2 * border) * box_size
-    img = Image.new("RGB", (img_size, img_size), (255, 255, 255))
+    rows = len(modules)
+    cols = len(modules[0])
+    img = Image.new("RGB", ((cols + 2 * border) * box_size, (rows + 2 * border) * box_size), "white")
     draw = ImageDraw.Draw(img)
-
-    for r_idx, row in enumerate(modules):
-        for c_idx, cell in enumerate(row):
-            if cell:
-                x0 = (c_idx + border) * box_size
-                y0 = (r_idx + border) * box_size
-                draw.rectangle([x0, y0, x0 + box_size - 1, y0 + box_size - 1], fill=(0, 0, 0))
-
+    for r, row in enumerate(modules):
+        for c, dark in enumerate(row):
+            if dark:
+                x0 = (c + border) * box_size
+                y0 = (r + border) * box_size
+                draw.rectangle([x0, y0, x0 + box_size - 1, y0 + box_size - 1], fill="black")
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
 
 
-def get_sample_qr_preset_png(preset: str) -> bytes:
-    if preset not in SAMPLE_QR_PRESETS:
-        raise KeyError(f"Unknown QR preset '{preset}'. Expected one of {sorted(SAMPLE_QR_PRESETS)}")
-    return generate_scannable_qr_png(SAMPLE_QR_PRESETS[preset])
+def generate_whatsapp_bait_qr_png(
+    title: str,
+    subtitle: str,
+    bait_lines: list[str],
+    upi_uri: str,
+    header_color: str = "#002970",
+) -> bytes:
+    """Create a realistic WhatsApp/notice bait PNG with a real scannable QR embedded inside."""
+    qr_png = generate_scannable_qr_png(upi_uri, box_size=6, border=4)
+    qr_img = Image.open(io.BytesIO(qr_png)).convert("RGB")
+    qw, qh = qr_img.size
+
+    card_w = max(460, qw + 80)
+    card_h = 210 + qh + 60
+    img = Image.new("RGB", (card_w, card_h), "#F5F7FA")
+    draw = ImageDraw.Draw(img)
+
+    draw.rectangle([0, 0, card_w, 72], fill=header_color)
+    draw.rectangle([0, 68, card_w, 74], fill="#00BAF2")
+    draw.text((20, 18), title, fill="#FFFFFF")
+    draw.text((20, 44), subtitle, fill="#D9E8FA")
+
+    y = 92
+    for line in bait_lines:
+        draw.text((22, y), line, fill="#102A43")
+        y += 22
+
+    # White frame around QR so jsQR locates finder patterns reliably on full-card uploads
+    qx = (card_w - qw) // 2
+    qy = 198
+    draw.rectangle([qx - 12, qy - 12, qx + qw + 12, qy + qh + 12], fill="#FFFFFF", outline="#CBD5E1", width=2)
+    img.paste(qr_img, (qx, qy))
+    draw.text((22, qy + qh + 22), "Scan via UPI App Gallery to proceed", fill="#486581")
+
+    meta = PngImagePlugin.PngInfo()
+    meta.add_text("BaitText", f"{title}. {subtitle}. " + " ".join(bait_lines))
+    meta.add_text("EmbeddedUPI", upi_uri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", pnginfo=meta)
+    return buf.getvalue()

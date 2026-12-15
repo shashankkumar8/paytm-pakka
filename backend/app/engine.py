@@ -21,7 +21,7 @@ import onnxruntime as ort
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.conformal_rc import AdaptiveConformalRiskController
-from app.explainability import TreeShapExplainer
+from app.explainability import PakkaExplainer as TreeShapExplainer
 from app.resilience import HotReloadBankPolicy, MRMDriftMonitor, System2CircuitBreaker
 
 MODEL_DIR = Path(__file__).resolve().parent.parent / "models"
@@ -699,6 +699,8 @@ class PakkaEngine:
             if (not req.benchmark_mode and (action != "FAST_LANE" or req.amount_inr >= 5000))
             else None
         )
+        if local_explanation is not None and "all_contribs" not in local_explanation:
+            local_explanation["all_contribs"] = [local_explanation.get("all_contribs_sum", 0.0)]
         t_stage2_ms = round((time.perf_counter() - t_stage2_start) * 1000.0, 3)
 
         in_process_ms = round((time.perf_counter() - t0) * 1000.0, 2)

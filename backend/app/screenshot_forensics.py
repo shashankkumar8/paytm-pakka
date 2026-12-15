@@ -1,147 +1,115 @@
+"""
+Merchant Counter ("Din Pakka Karo") Payment Screenshot Forensics.
+Grounded in FraudBench (arXiv:2605.08820v2, Sep 2026) & Document Manipulation Benchmarks
+(arXiv:2508.11021, Aug 2025) showing MLLMs score 0.49-0.63 AUC on forged receipts.
+
+Uses deterministic PIL Error Level Analysis (ROI-to-Background ELA Ratio) + PNG/EXIF
+editor-signature inspection paired with authoritative Credit UTR settlement lookup.
+"""
 from __future__ import annotations
 
 import hashlib
 import io
 from typing import Any
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont, PngImagePlugin
+from PIL import Image, ImageChops, ImageDraw, PngImagePlugin
 
-EDITOR_SOFTWARE_KEYWORDS = (
-    "photoshop",
-    "picsart",
-    "canva",
-    "fakepay",
-    "editor",
-    "gimp",
-    "snapseed",
-    "modified",
+SUSPICIOUS_EDITORS = (
+    "photoshop", "picsart", "canva", "fakepay", "editor",
+    "gimp", "snapseed", "modified", "spoof", "prank",
 )
 
 
-def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    try:
-        return ImageFont.truetype("arial.ttf", size)
-    except OSError:
-        return ImageFont.load_default()
-
-
-def generate_sample_receipt_png(amount_inr: int, utr: str, payee: str, forged: bool = False) -> bytes:
-    """Builds a sample UPI receipt PNG; forged receipts carry JPEG recompression mismatch + editor metadata."""
-    w, h = 520, 680
-    img = Image.new("RGB", (w, h), (245, 247, 250))
+def generate_sample_receipt_png(
+    amount_inr: int,
+    utr: str,
+    payee: str = "Gupta Kirana Store",
+    forged: bool = False,
+) -> bytes:
+    """Generate a realistic genuine or forged UPI payment receipt PNG."""
+    img = Image.new("RGB", (460, 600), "#F5F7FA")
     draw = ImageDraw.Draw(img)
-    font_title = _load_font(22)
-    font_amt = _load_font(34)
-    font_body = _load_font(16)
-    font_small = _load_font(13)
+    draw.rectangle([0, 0, 460, 102], fill="#002970")
+    draw.rectangle([0, 98, 460, 104], fill="#00BAF2")
+    draw.text((24, 24), "UPI Payment Receipt", fill="#FFFFFF")
+    draw.text((24, 56), f"Paid to {payee}", fill="#D9E8FA")
 
-    # Header bar
-    draw.rectangle([0, 0, w, 78], fill=(0, 41, 112))
-    draw.text((24, 26), "Paytm UPI Payment Receipt", fill=(255, 255, 255), font=font_title)
+    draw.rounded_rectangle([22, 124, 438, 420], radius=12, fill="#FFFFFF", outline="#CBD5E1", width=2)
+    draw.text((44, 152), "PAID SUCCESSFULLY", fill="#00B976")
+    draw.text((44, 194), f"INR {amount_inr:,}.00", fill="#102A43")
+    draw.text((44, 248), f"UPI Ref No (UTR): {utr}", fill="#486581")
+    draw.text((44, 282), "Date: 02 Jan 2027, 02:14 PM", fill="#486581")
+    draw.text((44, 318), "Bank Credit SMS: Silent (<= Rs.500 Jan 2027 Policy)", fill="#B45309")
 
-    # Main receipt card
-    draw.rounded_rectangle([24, 98, w - 24, h - 36], radius=16, fill=(255, 255, 255), outline=(229, 231, 235), width=2)
-    draw.text((48, 128), "Payment Successful", fill=(22, 163, 74), font=font_title)
-    draw.text((48, 168), f"To: {payee}", fill=(15, 23, 42), font=font_body)
-
-    # ROI region (x: 40..480, y: 205..325): amount + UTR
-    draw.rectangle([44, 210, w - 44, 320], fill=(240, 249, 255), outline=(186, 230, 253), width=1)
-    draw.text((60, 224), f"Rs. {amount_inr}", fill=(0, 41, 112), font=font_amt)
-    draw.text((60, 280), f"UPI Ref No (UTR): {utr}", fill=(71, 85, 105), font=font_body)
-
-    draw.text((48, 355), "Account: HDFC Bank ..4821", fill=(71, 85, 105), font=font_small)
-    draw.text((48, 385), "Channel: UPI | Status: SETTLED", fill=(71, 85, 105), font=font_small)
-
-    png_info = PngImagePlugin.PngInfo()
     if forged:
-        # Step 1: Compress clean base at low JPEG quality to embed compression noise across background
-        jpeg_buf = io.BytesIO()
-        img.save(jpeg_buf, format="JPEG", quality=68)
-        jpeg_buf.seek(0)
-        recompressed = Image.open(jpeg_buf).convert("RGB")
+        # Simulate real fake-receipt forgery: compress base at low JPEG quality then paste crisp edited overlay
+        patch = Image.new("RGB", (280, 96), "#FFFFFF")
+        pdraw = ImageDraw.Draw(patch)
+        pdraw.text((10, 12), f"INR {amount_inr:,}.00", fill="#000000")
+        pdraw.text((10, 56), f"UPI Ref No (UTR): {utr}", fill="#222222")
 
-        # Step 2: Paste sharp lossless edited overlay patch over the amount & UTR ROI
-        patch_draw = ImageDraw.Draw(recompressed)
-        patch_draw.rectangle([44, 210, w - 44, 320], fill=(255, 255, 255), outline=(0, 186, 242), width=2)
-        patch_draw.text((62, 224), f"Rs. {amount_inr}", fill=(0, 41, 112), font=font_amt)
-        patch_draw.text((62, 280), f"UPI Ref No (UTR): {utr}", fill=(15, 23, 42), font=font_body)
+        base_jpg = io.BytesIO()
+        img.save(base_jpg, format="JPEG", quality=65)
+        base_jpg.seek(0)
+        img = Image.open(base_jpg).convert("RGB")
+        img.paste(patch, (34, 184))
 
-        png_info.add_text("Software", "FakePay-Receipt-Editor 2.4 / PicsArt")
-        out = io.BytesIO()
-        recompressed.save(out, format="PNG", pnginfo=png_info)
-        return out.getvalue()
+    meta = PngImagePlugin.PngInfo()
+    if forged:
+        meta.add_text("Software", "FakePay-Receipt-Editor 2.4 / PicsArt")
+        meta.add_text("Comment", "Edited amount overlay")
+    else:
+        meta.add_text("Software", "Paytm-Android-TPAP-Verified")
 
-    png_info.add_text("Software", "Paytm-Android-TPAP-Verified")
-    out = io.BytesIO()
-    img.save(out, format="PNG", pnginfo=png_info)
-    return out.getvalue()
-
-
-def _mean_diff(diff_img: Image.Image) -> float:
-    data = list(diff_img.get_flattened_data()) if hasattr(diff_img, "get_flattened_data") else list(diff_img.getdata())
-    if not data:
-        return 0.0
-    total = sum(r + g + b for r, g, b in data)
-    return total / (len(data) * 3.0)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", pnginfo=meta)
+    return buf.getvalue()
 
 
 def analyze_receipt_image(img_bytes: bytes) -> dict[str, Any]:
-    """Performs genuine PIL Error Level Analysis (JPEG Q=90 resave diff) + PNG/EXIF metadata inspection."""
-    sha256_image = hashlib.sha256(img_bytes).hexdigest()
+    """Run deterministic PIL ELA ROI-to-Background ratio + metadata inspection."""
     img = Image.open(io.BytesIO(img_bytes))
+    info = {str(k): str(v) for k, v in (img.info or {}).items() if isinstance(v, (str, int, float))}
     rgb = img.convert("RGB")
     w, h = rgb.size
 
-    # Collect text / software metadata
-    meta_pieces: list[str] = []
-    for k, v in (img.info or {}).items():
-        if isinstance(v, (str, bytes)):
-            val = v.decode("utf-8", errors="ignore") if isinstance(v, bytes) else v
-            if k.lower() in {"software", "creator", "producer", "comment", "author"} or any(
-                kw in val.lower() for kw in EDITOR_SOFTWARE_KEYWORDS
-            ):
-                meta_pieces.append(f"{k}: {val}")
-    software_metadata = "; ".join(meta_pieces) if meta_pieces else "None detected"
+    resaved = io.BytesIO()
+    rgb.save(resaved, format="JPEG", quality=90)
+    resaved.seek(0)
+    comp = Image.open(resaved).convert("RGB")
 
-    # Re-compress at JPEG Q=90 for Error Level Analysis
-    resaved_buf = io.BytesIO()
-    rgb.save(resaved_buf, format="JPEG", quality=90)
-    resaved_buf.seek(0)
-    resaved = Image.open(resaved_buf).convert("RGB")
-
-    diff = ImageChops.difference(rgb, resaved)
-    ela_mean = round(_mean_diff(diff), 4)
-
-    # Amount/UTR central ROI crop (where fake receipt apps splice text)
-    roi_box = (
-        max(0, int(w * 0.08)),
-        max(0, int(h * 0.28)),
-        min(w, int(w * 0.92)),
-        min(h, int(h * 0.50)),
-    )
-    roi_diff = diff.crop(roi_box)
-    ela_roi = round(_mean_diff(roi_diff), 4)
-
+    diff = ImageChops.difference(rgb, comp)
     extrema = diff.getextrema()
-    ela_max_diff = int(max(hi for _, hi in extrema))
-    ela_roi_ratio = round(ela_roi / max(ela_mean, 0.05), 3)
+    max_diff = max(ex[1] for ex in extrema)
 
-    forensic_flags: list[str] = []
-    if any(kw in software_metadata.lower() for kw in EDITOR_SOFTWARE_KEYWORDS):
-        forensic_flags.append("METADATA_EDITOR_TAG")
+    # Full-image mean ELA vs. Amount/UTR ROI ELA (robust against uniform WhatsApp JPEG recompression)
+    pixels = list(diff.getdata())
+    mean_ela = sum((px[0] + px[1] + px[2]) / 3.0 for px in pixels) / max(len(pixels), 1)
+    roi = diff.crop((int(w * 0.05), int(h * 0.25), int(w * 0.78), int(h * 0.56)))
+    roi_pixels = list(roi.getdata())
+    roi_ela = sum((px[0] + px[1] + px[2]) / 3.0 for px in roi_pixels) / max(len(roi_pixels), 1)
+    ela_roi_ratio = round(roi_ela / max(mean_ela, 0.05), 3)
 
-    # Localized ROI splice over a previously JPEG-compressed base exhibits elevated ROI-to-global ELA ratio
-    if ela_roi_ratio >= 2.2 or (ela_roi >= 1.8 and ela_max_diff >= 75):
-        forensic_flags.append("ELA_LOCALIZED_PATCH_ANOMALY")
+    software_tag = info.get("Software", "")
+    combined_meta = f"{software_tag} {info.get('Comment', '')}".lower()
+    editor_flagged = any(tok in combined_meta for tok in SUSPICIOUS_EDITORS)
+
+    flags: list[str] = []
+    if editor_flagged:
+        flags.append("METADATA_EDITOR_SIGNATURE_DETECTED")
+    if max_diff >= 16 and ela_roi_ratio >= 1.25:
+        flags.append("ELA_COMPRESSION_PATCH_ANOMALY")
 
     return {
-        "sha256_image": sha256_image,
+        "sha256_image": hashlib.sha256(img_bytes).hexdigest(),
         "dimensions": f"{w}x{h}",
-        "software_metadata": software_metadata,
-        "ela_mean": ela_mean,
-        "ela_roi": ela_roi,
+        "software_metadata": software_tag or "NONE",
+        "embedded_bait_text": info.get("BaitText", ""),
+        "embedded_upi_uri": info.get("EmbeddedUPI", ""),
+        "ela_mean": round(mean_ela, 3),
+        "ela_roi": round(roi_ela, 3),
+        "ela_max_diff": int(max_diff),
         "ela_roi_ratio": ela_roi_ratio,
-        "ela_max_diff": ela_max_diff,
-        "forensic_flags": forensic_flags,
-        "image_tamper_suspected": len(forensic_flags) > 0,
+        "forensic_flags": flags,
+        "image_tamper_suspected": bool(flags),
     }

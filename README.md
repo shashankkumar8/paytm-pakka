@@ -1,13 +1,13 @@
 # Paytm Pakka ("Pakka Karo, Phir Pay Karo")
 
-**Internal Q1 2027 RFC Prototype (v3.0)**
+**Internal Q1 2027 RFC Prototype (v4.0)**
 
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-LightGBM%20Quantized-005CED?style=flat-square)
 ![React 18](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=002E6E)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
-![Pytest 56 Adversarial Passed](https://img.shields.io/badge/Pytest-56%20Adversarial%20Passed-16A34A?style=flat-square&logo=pytest&logoColor=white)
+![Pytest 86 Adversarial Passed](https://img.shields.io/badge/Pytest-86%20Adversarial%20Passed-16A34A?style=flat-square&logo=pytest&logoColor=white)
 ![Ed25519 + SHA-256 WAL](https://img.shields.io/badge/Integrity-Ed25519%20%2B%20SHA--256%20WAL-0F172A?style=flat-square)
 ![Paytm Light #00BAF2](https://img.shields.io/badge/Theme-Paytm%20Light%20%2300BAF2-00BAF2?style=flat-square&logoColor=white)
 
@@ -22,8 +22,8 @@ Paytm Pakka is a fail-open, Tri-Modal Pre-PIN UPI trust layer, **NPCI OC-226A Bi
 | Surface / Endpoint | Local URL | Purpose | Verification Source |
 | :--- | :--- | :--- | :--- |
 | Consumer & Risk Ops UI | `http://localhost:5173` | Authentic Paytm-light React + Tailwind v3 UI (`/?mode=family` for Family Guard) | `npm run build` (`tsc && vite build`) |
-| FastAPI Prototype Server | `http://127.0.0.1:8000` | Unified server (serves compiled `frontend/dist` SPA in production + Tri-Modal Pre-PIN Hot Gate, Biometric Dispatch, forensics, TreeSHAP, IPCW, Merkle WAL, PDF) | `pytest -v` (`56 passed`) |
-| Interactive OpenAPI Docs | `http://127.0.0.1:8000/docs` | Swagger UI for all 50 REST endpoints | FastAPI OpenAPI schema |
+| FastAPI Prototype Server | `http://127.0.0.1:8000` | Unified server (serves compiled `frontend/dist` SPA in production + `v4_router` Tri-Modal Pre-PIN Hot Gate, Crime-NER, 2-hop Herd Immunity, Biometric Dispatch, ELA forensics, TreeSHAP, IPCW, Merkle WAL, PDF) | `pytest -v` (`86 passed`) |
+| Interactive OpenAPI Docs | `http://127.0.0.1:8000/docs` | Swagger UI for all 56 REST endpoints (core + `v4_router`) | FastAPI OpenAPI schema |
 | Health & Readiness Probe | `http://127.0.0.1:8000/api/v1/health` | Verifies ONNX load, live policy version, 50ms timeout config, and fail-open count | Frontend 10s health poller |
 
 ---
@@ -151,7 +151,7 @@ All model metrics below were produced by running `python scripts\train_export_on
 | Batch ONNX Inference Avg Latency | `0.0029 ms` / txn | `< 15 ms` p95 end-to-end Hot Gate | `train_export_onnx.py` + `test_09` |
 | 10-Bin Training-Quantile PSI Baseline | `0.0988` to `0.10185` per bin | Balanced `~0.10` across all 10 quantile bins | `train_export_onnx.py` + `test_15` |
 | ONNX Numerical Parity vs. LightGBM | Exact match (`rtol=1e-4, atol=1e-5`) | Zero conversion drift | `train_export_onnx.py` |
-| Adversarial Pytest Suite | `56 passed, 1 warning` | 56/56 green (Tri-Modal Fusion, 2-hop loop-tagging, NPCI OC-226A Biometric Fast-Lane, RBI Para 8 step-up revocation, Pakka Parivar Panic Switch, RBI math, UPI & ELA forensics, TreeSHAP, LARC+IPCW, Page-Hinkley, ProtoCP, Merkle O(log N), BSA PDF, DPDP, SPA isolation) | `pytest -v` (`test_01` - `test_56`) |
+| Adversarial Pytest Suite | `86 passed` | 86/86 green (`test_pakka.py` 56 + `test_v4_complete_suite.py` 22 + `test_v4_core_kit.py` 5 + `test_v4_api_routes.py` 3: Crime-NER redaction, Closed-Loop 2-hop Herd Immunity, Biometric Fast-Lane OC-226A, RBI Para 8 step-up, Pakka Parivar Panic Switch, RBI math, UPI & ELA forensics, TreeSHAP, LARC+IPCW, Page-Hinkley, Merkle O(log N), BSA PDF, DPDP, SPA isolation) | `pytest -v` |
 | Frontend TypeScript + Vite Build | Exit code `0` | Zero TypeScript, Vite, or Tailwind v3 errors | `npm run build` |
 
 ---
@@ -162,8 +162,8 @@ The frontend (`frontend/src/App.tsx`) enforces a clean role separation between e
 
 | Surface | Component | Responsibility & Boundaries |
 | :--- | :--- | :--- |
-| **Consumer & Business** | `frontend/src/components/ConsumerSurface.tsx` + `frontend/src/lib/coercionTelemetry.ts` + `frontend/src/components/PaytmBrandLogo.tsx` + `frontend/src/App.tsx` | Pixel-faithful `paytm.com` sticky navbar (`Paytm [red heart] UPI [saffron/green chevrons]`), working hover/click dropdowns, live **`Paytm Pakka: ON/OFF`** Shield Toggle, `Senior Ease` toggle, **`Known Safe Locations (Home / Office)`** toggle, RAM-only `useCoercionTelemetry()` hook (`keystroke_flight_cv`, `paste_to_pay_ms`, `app_switch_count`, `amount_edit_count`), **Biometric-First Fast-Lane Modal** (`NPCI/UPI/OC-226A`, `<= Rs.10,000`), **RBI Para 8 Biometric Revocation Step-Up Notice**, 6-digit NPCI PIN keypad -> `#00B976` green-tick `Paid Successfully`, `/?mode=family` Pakka Parivar guardian `Block & Activate Panic Switch` / `Approve` console, opt-in `Listen in Hindi (Audio)` accessibility control (zero auto-play), `jsQR` + webcam QR scanner, Business `Din Pakka Karo` PIL ELA fake-screenshot detector, ReportLab 2-page RBI Annex II(1) + BSA Sec 63(4) PDF claim generator, collapsible Paytm footer, and discreet `Ctrl+Shift+S` Presenter Sandbox Drawer. Displays **zero** ML probabilities, TreeSHAP scores, PSI charts, or JSON internals. |
-| **Risk Ops Console** | `frontend/src/components/RiskOpsConsole.tsx` | 7 internal governance tabs: (1) **Live TPAP Stream (SSE)** (`/api/v1/ops/live-stream` with `auth_dispatch_method`), (2) **ONNX, TreeSHAP & Zero-PII** (Live 5-Stage Pipeline Trace Bar, Tri-Modal Fusion & Dynamic Auth Dispatch telemetry, `OutboundLLMPayload`, C++ TreeSHAP log-odds + counterfactual recourse, LARC monetary index, 50ms fail-open guard, RAAI Kill-Switch, 3-state circuit breaker), (3) **ProtoCP Mule Graph & URI Forensics** (offline SVG NetworkX ego-graph with 2-hop `LOOP_HOP` indicator + 4D behavioral vector + UPI 2.0 URI inspector), (4) **Quantile PSI, IPCW & Benchmark** (10-bin PSI + Page-Hinkley sequential drift + 20-day Progressive IPCW vs Naive simulator + 500-req isolated benchmark), (5) **Red-Team & Wrapper Arena** (6-vector red-team matrix + LLM-wrapper failure arena + RAAI Model Card), (6) **Ed25519 & Merkle Audit** (`Upload Signed Pack JSON`, `Verify Offline`, Merkle `O(log N)` inclusion proof verifier, `Tamper 1 Row`, `Reset Chain`), and (7) **Atomic Bank Policy** (maker-checker JSON hot reload). |
+| **Consumer & Business** | `frontend/src/components/ConsumerSurface.tsx` + `ForensicContradictionCard.tsx` + `BiometricStepUpSheet.tsx` + `FamilyGuardMode.tsx` + `coercionTelemetry.ts` + `PaytmBrandLogo.tsx` + `v4Api.ts` + `App.tsx` | Pixel-faithful `paytm.com` sticky navbar (`Paytm [red heart] UPI [saffron/green chevrons]`), live **`Paytm Pakka: ON/OFF`** Shield Toggle, `Senior Ease` toggle, **`Known Safe Locations (Home / Office)`** toggle, RAM-only `useCoercionTelemetry()` hook, **`<ForensicContradictionCard />`** (What They Showed You vs What UPI Code Actually Does + 2-hop Herd Immunity), **`<BiometricStepUpSheet />`** (`NPCI/UPI/OC-226A` `<= Rs.10,000` + RBI Para 8 step-up revocation), 6-digit NPCI PIN keypad -> `#00B976` green-tick `Paid Successfully`, `/?mode=family` **`<FamilyGuardMode />`** guardian console, zero-TTS / Web Audio accessibility chimes, `jsQR` + webcam QR scanner, Business `Din Pakka Karo` PIL ELA fake-screenshot detector, ReportLab 2-page RBI Annex II(1) + BSA Sec 63(4) PDF claim generator, collapsible Paytm footer, and discreet `Ctrl+Shift+S` Presenter Sandbox Drawer. Displays **zero** ML probabilities, TreeSHAP scores, PSI charts, or JSON internals. |
+| **Risk Ops Console** | `frontend/src/components/RiskOpsConsole.tsx` + `HeteroMuleGraphSvg.tsx` + `merkleVerify.ts` | 7 internal governance tabs: (1) **Live TPAP Stream (SSE)** (`getLiveStreamUrlV4` with `auth_dispatch_method`), (2) **ONNX, TreeSHAP & Zero-PII** (Live 5-Stage Pipeline Trace Bar, Tri-Modal Fusion & Dynamic Auth Dispatch telemetry, `OutboundLLMPayload`, C++ TreeSHAP log-odds + counterfactual recourse, LARC monetary index, 50ms fail-open guard, RAAI Kill-Switch, 3-state circuit breaker), (3) **ProtoCP Mule Graph & URI Forensics** (`<HeteroMuleGraphSvg />` heterogeneous SVG ego-graph + `Crime-NER PII Redaction Diff` + UPI 2.0 URI inspector), (4) **Quantile PSI, IPCW & Benchmark** (10-bin PSI + Page-Hinkley sequential drift + 20-day Progressive IPCW vs Naive simulator + 500-req isolated benchmark), (5) **Red-Team & Wrapper Arena** (6-vector red-team matrix + LLM-wrapper failure arena + RAAI Model Card), (6) **Ed25519 & Merkle Audit** (`Upload Signed Pack JSON`, `Verify Offline`, `verifyMerkleProofOffline()` `O(log N)` verifier, `Tamper 1 Row`, `Reset Chain`), and (7) **Atomic Bank Policy** (maker-checker JSON hot reload). |
 
 ---
 
@@ -214,7 +214,7 @@ The frontend (`frontend/src/App.tsx`) enforces a clean role separation between e
 cd "paytm-pakka"
 ```
 
-### Terminal 1: Setup Virtualenv, Train & Verify ONNX, Run 56 Tests, Start Backend
+### Terminal 1: Setup Virtualenv, Train & Verify ONNX, Run 86 Tests, Start Backend
 ```powershell
 .\run_backend.ps1
 ```
@@ -235,14 +235,14 @@ python scripts\stress_benchmark.py
 
 ### Unified Production & Container Deployment (Single-Origin Port 8000)
 
-- **Local Production Build & Launch (`run_production.ps1`)**: Compiles `frontend/dist`, verifies all `56` pytest cases, and launches FastAPI serving both the production React SPA and all `/api/*` endpoints on `http://127.0.0.1:8000`.
+- **Local Production Build & Launch (`run_production.ps1`)**: Compiles `frontend/dist`, verifies all `86` pytest cases, and launches FastAPI serving both the production React SPA and all `/api/*` endpoints on `http://127.0.0.1:8000`.
 - **Docker / Docker Compose**: Multi-stage `Dockerfile` (`node:22-alpine` + `python:3.12-slim`) pre-compiles `frontend/dist` and ONNX/TreeSHAP artifacts; launch via `docker compose up --build`.
 - **Render Blueprint (`render.yaml`)**: Pre-configured Docker web service with `/api/v1/health` readiness check.
 - **Fresh-Clone Resilience**: `PakkaEngine.__init__` automatically invokes `scripts/train_export_onnx.py` if local `backend/models/` artifacts are absent, and `frontend/src/api.ts` supports optional split-origin `VITE_API_BASE_URL`.
 
 ---
 
-## Complete 50-Endpoint API Reference
+## Complete 56-Endpoint API Reference (Core + `v4_router`)
 
 | # | Method | Path | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -296,6 +296,12 @@ python scripts\stress_benchmark.py
 | 48 | `GET` | `/api/v1/audit/merkle-proof/{event_id}` | Returns `O(log N)` Merkle sibling inclusion proof for a specific `sakshya_events` row |
 | 49 | `POST` | `/api/v1/audit/demo-tamper` | Mutates latest SQLite WAL row payload in place to demonstrate tamper detection |
 | 50 | `POST` | `/api/v1/audit/reset-demo` | Clears `sakshya_events` inside `BEGIN IMMEDIATE` transaction for clean demo restarts |
+| 51 | `POST` | `/api/v1/v4/evaluate-tri-modal` | `v4_router` Tri-Modal Pre-Auth Fusion + Crime-NER + 2-hop Herd Immunity + `auth_dispatch` (`BIOMETRIC_FAST_LANE` vs step-up) |
+| 52 | `POST` | `/api/v1/v4/settle` | `v4_router` settlement validator enforcing `NPCI OC-226A` `<= Rs.10,000` biometric cap and Panic Switch block |
+| 53 | `GET/POST` | `/api/v1/v4/ecosystem/{state,reset}` | Reads or resets `TPAPEcosystemStore`, `HeterogeneousMuleGraph`, `PageHinkleyDetector`, and `DPDPConsentStore` |
+| 54 | `POST` | `/api/v1/forensics/analyze-artifact` | Analyzes uploaded QR PNG or `upi://` URI for visual contradictions (`CONTRADICTION_DETECTED`) and updates 2-hop Herd Immunity |
+| 55 | `GET` | `/api/v1/upi/fixture/{fixture_name}` | Serves the 7 offline binary PNG QR/receipt fixtures in `backend/fixtures/` |
+| 56 | `GET` | `/api/v1/ops/herd-immunity` | Reports active zero-PII perpetrator IOCs and 2-hop shielded mule VPAs |
 
 ---
 
@@ -303,8 +309,8 @@ python scripts\stress_benchmark.py
 
 | Field | Details |
 |---|---|
-| **Project** | Paytm Pakka (v3.0) - Tri-Modal Pre-PIN UPI Trust Layer & 5-Day Recovery Copilot |
+| **Project** | Paytm Pakka (v4.0) - Tri-Modal Pre-PIN UPI Trust Layer, Forensic Herd Immunity & 5-Day Recovery Copilot |
 | **Event & Track** | Paytm Build for India AI Hackathon (Gurugram Edition) - Theme 7: Cross-Cutting Plays |
-| **Verification Baseline** | 56/56 adversarial pytest cases passing; TypeScript + Vite production build verified |
+| **Verification Baseline** | 86/86 adversarial pytest cases passing; TypeScript + Vite production build verified |
 
 **Regulatory & Trademark Disclaimer:** This repository is an independent technical RFC prototype prepared for hackathon evaluation and is not an official product, endorsement, or production release of One97 Communications Limited (Paytm), NPCI, RBI, or HDFC ERGO. All statutory estimates follow RBI Directions of June 24, 2026 (effective January 1, 2027) as non-binding user documentation aids; references to RBI's November 23, 2026 draft safeguards note that rules are not yet final, and AI governance controls align voluntarily with RBI's December 2026 Model Risk Management and Responsible AI guidance. All third-party names and handles belong to their respective owners.

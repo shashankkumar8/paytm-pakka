@@ -40,7 +40,14 @@ from app.resilience import (
 )
 from app.screenshot_forensics import analyze_receipt_image, generate_sample_receipt_png
 from app.settlement_vault import HoldToSettleVault
-from app.upi_forensics import get_sample_qr_preset_png, inspect_upi_uri
+from app.upi_forensics import generate_scannable_qr_png, inspect_upi_uri
+from app.v4_router import (
+    LegalDossierRequest,
+    _assemble_dossier,
+    router as v4_router,
+    v4_ecosystem,
+    v4_graph,
+)
 from app.wallet_sim import DemoWalletStore
 
 ALLOWED_ORIGINS = os.getenv(
@@ -642,7 +649,13 @@ def inspect_upi_deep_link(req: UpiUriInspectRequest) -> dict:
 
 @app.get("/api/v1/ops/graph-ego/{payee_vpa}")
 def get_temporal_ego_graph(payee_vpa: str) -> dict:
-    return engine.get_payee_ego_graph(payee_vpa)
+    ego = engine.get_payee_ego_graph(payee_vpa)
+    v4_ego = v4_graph.get_payee_ego_graph(payee_vpa)
+    for node in ego.get("nodes", []):
+        node.setdefault("node_type", "VPA")
+        node.setdefault("ioc_status", v4_ego.get("herd_immunity_hit", "NONE"))
+    ego.setdefault("herd_immunity_hit", v4_ego.get("herd_immunity_hit", "NONE"))
+    return ego
 
 
 @app.get("/api/v1/ops/conformal-ipcw-sim")
@@ -655,12 +668,20 @@ def get_calibration_summary() -> dict:
     return engine.calibration
 
 
+_QR_PRESETS: dict[str, str] = {
+    "safe_kirana": "upi://pay?pa=gupta.kirana@okhdfcbank&pn=Gupta%20Kirana%20Store&am=180&mc=5411&orgid=000001&sign=VALID_KIRANA",
+    "gallery_refund_spoof": "upi://pay?pa=refund.desk@okaxis&pn=Paytm%20Cashback%20Refund&am=7600&mc=5411&mode=04&tn=Scan%20to%20receive%20refund",
+    "hidden_autopay_mandate": "upi://mandate?pa=bescom.help99@okaxis&pn=BESCOM%20Urgent%20KYC&am=1&mam=499&recur=MONTHLY&amrule=MAX",
+    "paytm_login": "paytm://login?session=paytm-pakka-local-demo",
+}
+
+
 @app.get("/api/v1/upi/sample-qr/{preset}")
 def get_sample_qr(preset: str) -> Response:
-    try:
-        png_bytes = get_sample_qr_preset_png(preset)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    uri = _QR_PRESETS.get(preset.strip())
+    if uri is None:
+        raise HTTPException(status_code=404, detail=f"Unknown sample QR preset '{preset}'.")
+    png_bytes = generate_scannable_qr_png(uri)
     return Response(
         content=png_bytes,
         media_type="image/png",
@@ -702,7 +723,7 @@ async def verify_merchant_screenshot(
                 image_forensics = analyze_receipt_image(raw_bytes)
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"Invalid image file: {exc}") from exc
-    return wallet_store.verify_merchant_credit(
+    res = wallet_store.verify_merchant_credit(
         utr=utr,
         claimed_amount_inr=claimed_amount_inr,
         bank_code=bank_code,
@@ -710,9 +731,14 @@ async def verify_merchant_screenshot(
         policy=policy,
         image_forensics=image_forensics,
     )
+    if "verdict" not in res:
+        res["verdict"] = "SETTLED_AND_GENUINE" if res.get("verified") else "FAKE_OR_UNSETTLED_SCREENSHOT"
+    return res
 
 
 def _resolve_dossier_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    if "incidents" not in payload and "signed_claim_pack" not in payload and "cryptographic_proof" not in payload:
+        return _assemble_dossier(LegalDossierRequest.model_validate(payload))
     ncrp_ack_no = str(payload.get("ncrp_ack_no") or "PENDING_1930_FILING")
     device_label = str(payload.get("device_label") or "Paytm Pakka Web Client")
 
@@ -776,7 +802,7 @@ def stream_live_upi_evaluations(
     def _event_gen():
         rng = random.Random(202701 if attack_wave else 202702)
         ph = PageHinkleyDetector(delta=0.015, threshold=2.5, min_samples=10)
-        alpha_t = engine.conformal_rc.current_alpha_t
+        alpha_t = getattr(engine.conformal_rc, "current_alpha_t", engine.conformal_rc.alpha_t)
         for i in range(count):
             is_attack = attack_wave and (i >= count // 3)
             intent = PaymentIntent(
@@ -1009,7 +1035,15 @@ def set_wallet_trusted_contact(req: TrustedContactRequest) -> dict:
 
 @app.get("/api/v1/wallet/cosign/pending")
 def get_wallet_pending_cosign() -> dict:
-    return wallet_store.get_pending_cosign()
+    res = wallet_store.get_pending_cosign()
+    pending = res.get("pending")
+    if not pending and v4_ecosystem.pending_cosign:
+        pending = v4_ecosystem.pending_cosign
+    res["pending_cosign"] = pending
+    res["panic_stop_switch_active"] = wallet_store.panic_stop_switch_active or v4_ecosystem.panic_stop_switch_active
+    tc = wallet_store.trusted_contact or v4_ecosystem.trusted_contact
+    res["trusted_contact_name"] = tc.get("name", "Rajesh Sharma") if tc else "Rajesh Sharma"
+    return res
 
 
 class CosignCreateRequest(BaseModel):
@@ -1035,6 +1069,13 @@ class CosignResolveRequest(BaseModel):
 
 @app.post("/api/v1/wallet/cosign/resolve")
 def resolve_wallet_cosign_request(req: CosignResolveRequest) -> dict:
+    if v4_ecosystem.pending_cosign and v4_ecosystem.pending_cosign.get("request_id") == req.request_id:
+        try:
+            return v4_ecosystem.resolve_pending_cosign(
+                req.request_id, req.decision, trigger_panic_switch=req.trigger_panic_switch
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         resolved = wallet_store.resolve_pending_cosign(
             req.request_id,
@@ -1060,6 +1101,9 @@ def resolve_wallet_cosign_request(req: CosignResolveRequest) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
+# Mount Paytm Pakka v4.0 Router prior to SPA catch-all
+app.include_router(v4_router)
 
 # Production Single-Origin Frontend Static & SPA Serving (when frontend/dist exists)
 _STATIC_DIR_CANDIDATE = Path(

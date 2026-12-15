@@ -49,8 +49,10 @@ import {
   MerkleVerifyResult,
   OfflineVerifyResult,
   verifyEvidencePackOffline,
-  verifyMerkleProofOffline,
 } from "../lib/ed25519Verify";
+import { verifyMerkleProofOffline } from "../lib/merkleVerify";
+import { analyzeArtifactV4, getLiveStreamUrlV4, type ArtifactAnalysisResponse } from "../lib/v4Api";
+import { HeteroMuleGraphSvg } from "./HeteroMuleGraphSvg";
 
 interface Props {
   lastResponse: EvaluateResponse | null;
@@ -117,6 +119,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
   );
   const [forensicGalleryFlag, setForensicGalleryFlag] = useState(true);
   const [forensicResult, setForensicResult] = useState<UpiForensicResult | null>(null);
+  const [v4CrimeNerResult, setV4CrimeNerResult] = useState<ArtifactAnalysisResponse | null>(null);
 
   // Red-Team & Wrapper Arena
   const [redTeam, setRedTeam] = useState<{ note: string; scenarios: Array<Record<string, unknown>> } | null>(null);
@@ -185,7 +188,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
     eventSourceRef.current?.close();
     setSseFrames([]);
     setStreaming(true);
-    const es = new EventSource(apiUrl(`/api/v1/ops/live-stream?attack_wave=${attackWave}&count=24`));
+    const es = new EventSource(getLiveStreamUrlV4(attackWave, 24));
     eventSourceRef.current = es;
     es.onmessage = (evt) => {
       try {
@@ -259,8 +262,20 @@ export const RiskOpsConsole: React.FC<Props> = ({
     setMerkleProofData(proof);
     if (proof.found && proof.leaf_hash && proof.proof_path && proof.merkle_root) {
       const leafToCheck = tamperLeaf ? "0".repeat(64) : proof.leaf_hash;
-      const verified = await verifyMerkleProofOffline(leafToCheck, proof.proof_path, proof.merkle_root);
-      setMerkleVerifyRes(verified);
+      const verified = await verifyMerkleProofOffline(
+        leafToCheck,
+        proof.proof_path.map((s: { position: string; hash: string }) => ({
+          position: s.position === "left" ? "left" : "right",
+          hash: s.hash,
+        })),
+        proof.merkle_root
+      );
+      setMerkleVerifyRes({
+        valid: verified.valid,
+        computedRoot: verified.computedRoot,
+        expectedRoot: proof.merkle_root,
+        engine: "Web Crypto SHA-256 (merkleVerify.ts)",
+      });
     }
   }
 
@@ -772,113 +787,25 @@ export const RiskOpsConsole: React.FC<Props> = ({
             </div>
 
             {egoGraph && (
-              <>
-                <svg viewBox="0 0 720 340" className="w-full rounded-lg border border-slate-200 bg-slate-50">
-                  {(() => {
-                    const warmupNodes = egoGraph.nodes.filter((n) => n.role === "WARMUP_PROBE");
-                    const victimNodes = egoGraph.nodes.filter((n) => n.role === "VICTIM_INFLOW");
-                    const cashoutNodes = egoGraph.nodes.filter((n) => n.role === "CASHOUT_MULE");
-                    const pos: Record<string, { x: number; y: number; color: string }> = {
-                      [egoGraph.payee_vpa]: { x: 360, y: 170, color: "#D92D20" },
-                    };
-                    warmupNodes.forEach((n, idx) => {
-                      pos[n.id] = { x: 115, y: 36 + idx * 34, color: "#486581" };
-                    });
-                    victimNodes.forEach((n, idx) => {
-                      pos[n.id] = { x: 115, y: 185 + idx * 30, color: "#0284C7" };
-                    });
-                    cashoutNodes.forEach((n, idx) => {
-                      pos[n.id] = { x: 605, y: 75 + idx * 60, color: "#B45309" };
-                    });
-
-                    return (
-                      <>
-                        {egoGraph.edges.map((e, idx) => {
-                          const s = pos[e.source];
-                          const t = pos[e.target];
-                          if (!s || !t) return null;
-                          const stroke =
-                            e.edge_type === "CAMOUFLAGE_WARMUP"
-                              ? "#486581"
-                              : e.edge_type === "FAST_CASHOUT"
-                                ? "#B45309"
-                                : e.edge_type === "LOOP_HOP"
-                                  ? "#D92D20"
-                                  : "#0284C7";
-                          return (
-                            <line
-                              key={`${e.source}-${e.target}-${idx}`}
-                              x1={s.x}
-                              y1={s.y}
-                              x2={t.x}
-                              y2={t.y}
-                              stroke={stroke}
-                              strokeWidth={2}
-                              strokeOpacity={0.75}
-                              onClick={() =>
-                                setSelectedGraphItem(
-                                  `${e.edge_type}: ${e.source} -> ${e.target} | Rs.${e.amount_inr} | age ${e.age_sec}s`
-                                )
-                              }
-                              className="cursor-pointer"
-                            />
-                          );
-                        })}
-                        {egoGraph.nodes.map((n) => {
-                          const p = pos[n.id];
-                          if (!p) return null;
-                          const r = n.role === "TARGET_PAYEE" ? 20 : 10;
-                          return (
-                            <g
-                              key={n.id}
-                              onClick={() =>
-                                setSelectedGraphItem(`${n.role}: ${n.id} (in=${n.in_degree}, out=${n.out_degree})`)
-                              }
-                              className="cursor-pointer"
-                            >
-                              <circle cx={p.x} cy={p.y} r={r} fill={p.color} stroke="#FFFFFF" strokeWidth={2} />
-                              <text
-                                x={p.x}
-                                y={p.y + (n.role === "TARGET_PAYEE" ? 34 : 4)}
-                                textAnchor={
-                                  n.role === "TARGET_PAYEE" ? "middle" : n.role === "CASHOUT_MULE" ? "start" : "end"
-                                }
-                                dx={n.role === "CASHOUT_MULE" ? 15 : n.role === "TARGET_PAYEE" ? 0 : -15}
-                                fontSize={10}
-                                fontFamily="monospace"
-                                fill="#0F172A"
-                              >
-                                {n.id}
-                              </text>
-                            </g>
-                          );
-                        })}
-                      </>
-                    );
-                  })()}
-                </svg>
-
-                <div className="flex flex-wrap gap-3 text-[11px] font-semibold">
-                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#486581]" /> Warm-up (Rs.20)</span>
-                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#0284C7]" /> Burst Inflow</span>
-                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#D92D20]" /> Target Mule Hub</span>
-                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#B45309]" /> Fast Cashout</span>
-                </div>
-
-                {selectedGraphItem && (
-                  <div className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-mono text-[11px] text-pakka-navy">
-                    {selectedGraphItem}
-                  </div>
-                )}
-
+              <div className="space-y-3">
+                <HeteroMuleGraphSvg
+                  targetVpa={egoGraph.payee_vpa}
+                  nodes={egoGraph.nodes.map((n) => ({
+                    id: n.id,
+                    node_type: n.role === "TARGET_PAYEE" ? "VPA" : "USER",
+                    role: n.role,
+                    ioc_status: (egoGraph.loop_hops_detected ?? 0) >= 1 ? "LOOP_LINKED" : "NONE",
+                  }))}
+                  edges={egoGraph.edges.map((e) => ({
+                    source: e.source,
+                    target: e.target,
+                    edge_type: e.edge_type,
+                    amount_inr: e.amount_inr,
+                  }))}
+                  behavioralVector={egoGraph.behavioral_vector_4d}
+                  herdImmunityHit={(egoGraph.loop_hops_detected ?? 0) >= 1 ? `LOOP_HOPS=${egoGraph.loop_hops_detected}` : "NONE"}
+                />
                 <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                  <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
-                    <div className="mb-1 font-bold text-pakka-navy">4D Behavioral Vector</div>
-                    <div>burstiness: {egoGraph.behavioral_vector_4d.burstiness}</div>
-                    <div>fast_cashout: {egoGraph.behavioral_vector_4d.fast_cashout}</div>
-                    <div>value_asymmetry: {egoGraph.behavioral_vector_4d.value_asymmetry}</div>
-                    <div>collect_ratio: {egoGraph.behavioral_vector_4d.collect_ratio}</div>
-                  </div>
                   <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
                     <div className="mb-1 font-bold text-pakka-navy">ProtoCP Similarities</div>
                     <div>passthrough: {egoGraph.proto_similarities.pass_through_mule}</div>
@@ -888,7 +815,7 @@ export const RiskOpsConsole: React.FC<Props> = ({
                     <div>tau (M/T3): {egoGraph.proto_thresholds.metro} / {egoGraph.proto_thresholds.tier3}</div>
                   </div>
                 </div>
-              </>
+              </div>
             )}
           </div>
 
@@ -936,12 +863,36 @@ export const RiskOpsConsole: React.FC<Props> = ({
                 Imported from Gallery (mode=04)
               </label>
               <button
-                onClick={async () => setForensicResult(await postInspectUpiUri(forensicUri, forensicGalleryFlag))}
+                onClick={async () => {
+                  const [res, v4] = await Promise.all([
+                    postInspectUpiUri(forensicUri, forensicGalleryFlag),
+                    analyzeArtifactV4({
+                      decodedUri: forensicUri,
+                      baitText: "Dear Rajeshwar Sharma, Phone 9876543210, PAN ABCDE1234F: Verify urgent KYC",
+                      importedFromGallery: forensicGalleryFlag,
+                    }).catch(() => null),
+                  ]);
+                  setForensicResult(res);
+                  setV4CrimeNerResult(v4);
+                }}
                 className="rounded-lg bg-pakka-navy px-3.5 py-2 text-xs font-bold text-white"
               >
                 Run Forensic Inspection
               </button>
             </div>
+            {v4CrimeNerResult && (
+              <div className="rounded-lg border border-sky-200 bg-[#EEF7FD] p-3 text-xs space-y-1">
+                <div className="font-bold text-[#002970]">
+                  Crime-NER Victim PII Redaction Diff (Masked: {v4CrimeNerResult.crime_ner.total_victim_pii_masked})
+                </div>
+                <div className="font-mono text-[11px] text-slate-800">
+                  {v4CrimeNerResult.crime_ner.redacted_text}
+                </div>
+                <div className="font-mono text-[10px] text-[#0F766E]">
+                  Perpetrator IOC: {JSON.stringify(v4CrimeNerResult.crime_ner.perpetrator_ioc_payload)}
+                </div>
+              </div>
+            )}
             {forensicResult && (
               <pre className="max-h-72 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px]">
                 {JSON.stringify(forensicResult, null, 2)}

@@ -657,35 +657,36 @@ def test_29_upi_forensics_detects_unsigned_qr_brand_spoof_and_hidden_mandate() -
     assert "UNSIGNED_MERCHANT_QR_SPOOF" in unsigned_qr["forensic_flags"]
 
     spoof_qr = inspect_upi_uri("upi://pay?pa=refund@okaxis&pn=Paytm%20KYC%20Refund&am=1500&tn=cashback", imported_from_gallery=True)
-    assert "BRAND_IMPERSONATION_HANDLE_MISMATCH" in spoof_qr["forensic_flags"]
+    assert "BRAND_HANDLE_MISMATCH" in spoof_qr["forensic_flags"]
     assert "GALLERY_REFUND_LURE" in spoof_qr["forensic_flags"]
 
     mandate_trap = inspect_upi_uri("upi://mandate?pa=trap@ybl&pn=KYC+Auto&am=1&mam=499&recur=MONTHLY")
-    assert "HIDDEN_MANDATE_PARAMETER_TRAP" in mandate_trap["forensic_flags"]
+    assert "AUTOPAY_ASYMMETRY_TRAP" in mandate_trap["forensic_flags"]
     assert mandate_trap["is_mandate"] is True
 
     clean_qr = inspect_upi_uri("upi://pay?pa=apollo.er@hdfcbank&pn=Apollo+ER&am=5000&mc=8062&orgid=000001&sign=abc123")
     assert clean_qr["forensic_flags"] == []
-    assert clean_qr["risk_tier"] == "LOW"
+    assert clean_qr["verdict"] == "VERIFIED_CLEAN"
 
     api_res = client.post(
         "/api/v1/upi/inspect-uri",
         json={"uri": "upi://mandate?pa=trap@ybl&am=1&mam=499&recur=MONTHLY", "imported_from_gallery": False},
     )
     assert api_res.status_code == 200
-    assert "HIDDEN_MANDATE_PARAMETER_TRAP" in api_res.json()["forensic_flags"]
+    assert "AUTOPAY_ASYMMETRY_TRAP" in api_res.json()["forensic_flags"]
 
 
 def test_30_larc_monetary_triage_and_exposure_cap() -> None:
-    low_amt = AdaptiveConformalRiskController.larc_value_index(0.5, 10_000.0)
-    high_amt = AdaptiveConformalRiskController.larc_value_index(0.5, 45_000.0)
-    at_cap = AdaptiveConformalRiskController.larc_value_index(0.5, 50_000.0)
-    over_cap = AdaptiveConformalRiskController.larc_value_index(0.5, 50_001.0)
+    ctrl = AdaptiveConformalRiskController()
+    low_amt = ctrl.larc_value_index(0.5, 10_000.0)
+    high_amt = ctrl.larc_value_index(0.5, 45_000.0)
+    at_cap = ctrl.larc_value_index(0.5, 50_000.0)
+    over_cap = ctrl.larc_value_index(0.5, 50_001.0)
 
     assert high_amt["larc_monetary_index"] > low_amt["larc_monetary_index"]
     assert at_cap["exposure_cap_breached"] is False
     assert over_cap["exposure_cap_breached"] is True
-    assert over_cap["capped_exposure_inr"] == 50_000.0
+    assert over_cap["capped_amount_inr"] == 50_000.0
 
 
 def test_31_progressive_ipcw_outperforms_naive_under_5day_delay() -> None:
@@ -804,7 +805,7 @@ def test_37_merchant_screenshot_ela_and_metadata_forensics() -> None:
     assert bad_body["verified"] is False
     assert bad_body["status"] == "FORGED_SCREENSHOT_BLOCKED"
     assert bad_body["image_forensics"]["image_tamper_suspected"] is True
-    assert "METADATA_EDITOR_TAG" in bad_body["image_forensics"]["forensic_flags"]
+    assert "METADATA_EDITOR_SIGNATURE_DETECTED" in bad_body["image_forensics"]["forensic_flags"]
 
 
 def test_38_treeshap_plain_hindi_reasons_and_sum() -> None:

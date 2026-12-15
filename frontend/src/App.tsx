@@ -3,24 +3,17 @@ import { ChevronDown, ChevronRight, Plus, Minus, Shield, ShieldCheck, User } fro
 import {
   apiUrl,
   EvaluateResponse,
-  HoldLease,
   PaymentIntentPayload,
   WalletState,
   getDpdpConsents,
   getHealth,
-  getPendingCosign,
   getPublicKey,
-  getVaultHolds,
   getWalletState,
   postEraseDpdpOptional,
   postEvaluate,
-  postRecallHold,
-  postReleaseHoldNow,
   postResetWallet,
-  postResolveCosign,
   postSetPanicSwitch,
   postSetTrustedContact,
-  postSimulateMuleConvergence,
   postSimulateSilentProbes,
   postUpdateDpdpConsents,
   resetAuditDemo,
@@ -30,29 +23,9 @@ import {
   ConsumerTab,
   SandboxInjectionPayload,
 } from "./components/ConsumerSurface";
+import { FamilyGuardMode } from "./components/FamilyGuardMode";
 import { PaytmProductLockup, PaytmUpiLogo } from "./components/PaytmBrandLogo";
 import { RiskOpsConsole } from "./components/RiskOpsConsole";
-
-interface PendingCosignEnvelope {
-  trusted_contact: {
-    name: string;
-    mobile: string;
-    relationship: string;
-    cosign_threshold_inr: number;
-  } | null;
-  pending: {
-    request_id: string;
-    payee_name: string;
-    amount_inr: number;
-    risk_reason: string;
-    status: "PENDING" | "APPROVED" | "REJECTED";
-    guardian_name: string;
-    owner_balance_visible: boolean;
-    guardian_liability: string;
-  } | null;
-  owner_balance_visible: boolean;
-  guardian_liability: string;
-}
 
 interface DpdpState {
   framework: string;
@@ -165,11 +138,6 @@ export default function App() {
   const [humanModalOpen, setHumanModalOpen] = useState(false);
   const [openFooterIds, setOpenFooterIds] = useState<Record<string, boolean>>({});
 
-  // Family Guard standalone state
-  const [cosignEnv, setCosignEnv] = useState<PendingCosignEnvelope | null>(null);
-  const [familyHolds, setFamilyHolds] = useState<HoldLease[]>([]);
-  const [cosignFeedback, setCosignFeedback] = useState<string | null>(null);
-
   // Trusted contact form state
   const [guardianName, setGuardianName] = useState("Rajesh Sharma (Son)");
   const [guardianMobile, setGuardianMobile] = useState("9820012345");
@@ -230,47 +198,6 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-
-  // Poll pending Pakka Parivar co-sign & active Hold-to-Settle leases every 1s when ?mode=family is active
-  useEffect(() => {
-    if (!isFamilyMode) return;
-    let mounted = true;
-    const loadCosign = async () => {
-      try {
-        const [res, holdsRes] = await Promise.all([
-          getPendingCosign(),
-          getVaultHolds().catch(() => ({ active_holds: [] as HoldLease[] })),
-        ]);
-        if (mounted) {
-          setCosignEnv(res as PendingCosignEnvelope);
-          setFamilyHolds(holdsRes.active_holds || []);
-        }
-      } catch {
-        // Ignore transient poll errors
-      }
-    };
-    loadCosign();
-    const timer = window.setInterval(loadCosign, 1000);
-    return () => {
-      mounted = false;
-      window.clearInterval(timer);
-    };
-  }, [isFamilyMode]);
-
-  // Poll live wallet state every 1s while a Hold-to-Settle Lien is active (countdown + autonomous abort)
-  const activeHoldCount = wallet?.active_holds?.length ?? 0;
-  useEffect(() => {
-    if (isFamilyMode || activeHoldCount === 0) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const w = await getWalletState();
-        setWallet(w);
-      } catch {
-        // Ignore transient poll errors
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isFamilyMode, activeHoldCount]);
 
   const openPrivacyVault = async () => {
     setDpdpModalOpen(true);
@@ -432,30 +359,6 @@ export default function App() {
     setPresenterDrawerOpen(false);
   };
 
-  const handleSimulateMuleConvergenceOnActiveHold = async () => {
-    const activeLease = wallet?.active_holds?.[0];
-    if (!activeLease) {
-      setPresenterStatus(
-        "No active Hold-to-Settle lease yet. Run Coercion Call -> Enter PIN -> Reversible Hold Vault first."
-      );
-      return;
-    }
-    setPresenterBusy(true);
-    setPresenterStatus(null);
-    try {
-      const res = await postSimulateMuleConvergence(activeLease.lease_id);
-      setWallet(res.wallet);
-      setPresenterStatus(
-        `Injected mule-ring burst on ${activeLease.payee_vpa} -> ${res.lease.status}!`
-      );
-      setPresenterDrawerOpen(false);
-    } catch (err) {
-      setPresenterStatus(err instanceof Error ? err.message : "Mule convergence simulation failed.");
-    } finally {
-      setPresenterBusy(false);
-    }
-  };
-
   const handleResetWalletAndAudit = async () => {
     setPresenterBusy(true);
     setPresenterStatus(null);
@@ -474,158 +377,9 @@ export default function App() {
     }
   };
 
-  const handleFamilyDecision = async (decision: "APPROVE" | "REJECT", triggerPanic = false) => {
-    if (!cosignEnv?.pending?.request_id) return;
-    try {
-      const res = await postResolveCosign(cosignEnv.pending.request_id, decision, triggerPanic);
-      setCosignFeedback(
-        decision === "REJECT"
-          ? triggerPanic
-            ? "Blocked & Outbound Panic Switch Activated! Pre-PIN approval denied and outgoing debits frozen."
-            : "Blocked! Pre-PIN approval denied. Payment cannot proceed."
-          : "Approved by Family Guardian. Payer can now proceed to UPI PIN."
-      );
-      setCosignEnv((prev) =>
-        prev
-          ? {
-              ...prev,
-              pending: res.request ?? prev.pending,
-            }
-          : prev
-      );
-      void refreshCore();
-    } catch (err) {
-      setCosignFeedback(err instanceof Error ? err.message : "Decision failed.");
-    }
-  };
-
-  const handleFamilyHoldRecall = async (leaseId: string) => {
-    try {
-      await postRecallHold(leaseId, "TRUSTED_FAMILY");
-      setFamilyHolds((prev) => prev.filter((h) => h.lease_id !== leaseId));
-      setCosignFeedback("Blocked & Recalled! Reserved lien funds returned 100% to owner.");
-    } catch (err) {
-      setCosignFeedback(err instanceof Error ? err.message : "Recall failed.");
-    }
-  };
-
-  const handleFamilyHoldRelease = async (leaseId: string) => {
-    try {
-      await postReleaseHoldNow(leaseId, "TRUSTED_FAMILY_APPROVE");
-      setFamilyHolds((prev) => prev.filter((h) => h.lease_id !== leaseId));
-      setCosignFeedback("Approved! Reserved payment released cleanly to final settlement.");
-    } catch (err) {
-      setCosignFeedback(err instanceof Error ? err.message : "Release failed.");
-    }
-  };
-
-  // Standalone ?mode=family Guardian View
+  // Standalone ?mode=family Guardian View (Drop-in v4 FamilyGuardMode)
   if (isFamilyMode) {
-    const pending = cosignEnv?.pending;
-    const activeHold = familyHolds[0];
-    return (
-      <div className="min-h-screen bg-[#F5F7FA] text-[#101828] flex flex-col">
-        <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <PaytmUpiLogo />
-            <span className="text-xs font-extrabold text-[#002970] border-l border-slate-200 pl-3">
-              Pakka Parivar
-            </span>
-          </div>
-          <a
-            href="/"
-            className="text-xs font-semibold text-[#002970] border border-slate-300 rounded-full px-4 py-1.5 hover:bg-slate-50"
-          >
-            Back to Paytm Home
-          </a>
-        </header>
-
-        <main className="flex-1 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 shadow-lg p-6 space-y-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#00BAF2]">
-                  Family Guard Co-Sign Console
-                </p>
-                <h1 className="text-lg font-extrabold text-[#002970]">
-                  {cosignEnv?.trusted_contact?.name || "Trusted Guardian"}
-                </h1>
-              </div>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
-                Live Sync 1s
-              </span>
-            </div>
-
-            <div className="rounded-xl bg-[#F5F7FA] border border-slate-200 px-3.5 py-2.5 text-xs text-slate-700 font-medium">
-              Account Balance Hidden | Zero Financial Liability
-            </div>
-
-            {pending && pending.status === "PENDING" ? (
-              <div className="rounded-2xl border-2 border-[#D92D20] bg-red-50/40 p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="px-2 py-0.5 rounded bg-[#D92D20] text-white text-[10px] font-bold uppercase tracking-wide">
-                    High-Risk Co-Sign Alert
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-500">{pending.request_id}</span>
-                </div>
-                <div>
-                  <p className="text-xs text-slate-600">Transfer Requested To</p>
-                  <p className="text-lg font-extrabold text-[#101828]">{pending.payee_name}</p>
-                  <p className="text-3xl font-extrabold text-[#D92D20] mt-1">
-                    ₹{pending.amount_inr.toLocaleString("en-IN")}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-white border border-red-200 p-3 text-xs text-slate-700">
-                  <span className="font-bold text-[#D92D20]">Risk Reason: </span>
-                  {pending.risk_reason}
-                </div>
-                <div className="space-y-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => handleFamilyDecision("REJECT", true)}
-                    className="w-full py-3 rounded-xl bg-[#D92D20] text-white text-sm font-bold hover:bg-red-700"
-                  >
-                    Block &amp; Activate Panic Switch
-                  </button>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => handleFamilyDecision("REJECT", false)}
-                      className="py-2.5 rounded-xl border border-[#D92D20] bg-white text-[#D92D20] text-xs font-bold hover:bg-red-50"
-                    >
-                      Block Payment
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleFamilyDecision("APPROVE", false)}
-                      className="py-2.5 rounded-xl border border-slate-300 bg-white text-[#002970] text-xs font-bold hover:bg-slate-50"
-                    >
-                      Approve Genuine Payment
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-slate-200 bg-[#F5F7FA] p-6 text-center space-y-2">
-                <p className="text-sm font-bold text-[#002970]">
-                  {pending ? `Last Decision: ${pending.status}` : "No pending high-risk co-sign requests"}
-                </p>
-                <p className="text-xs text-slate-600">
-                  Waiting for flagged transfers above threshold. You never see the account balance
-                  or transaction history.
-                </p>
-              </div>
-            )}
-
-            {cosignFeedback && (
-              <div className="rounded-xl bg-sky-50 border border-sky-200 px-3.5 py-2.5 text-xs font-semibold text-[#002970]">
-                {cosignFeedback}
-              </div>
-            )}
-          </div>
-        </main>
-      </div>
-    );
+    return <FamilyGuardMode />;
   }
 
   return (

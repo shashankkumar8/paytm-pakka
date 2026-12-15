@@ -35,6 +35,8 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { BiometricStepUpSheet } from "./BiometricStepUpSheet";
+import { ForensicContradictionCard } from "./ForensicContradictionCard";
 import { PaytmProductLockup, NpciUpiBadge } from "./PaytmBrandLogo";
 import {
   EvaluateResponse,
@@ -46,15 +48,21 @@ import {
   postEvaluate,
   postExecuteWalletPayment,
   postInspectUpiUri,
-  postLegalDossierPdf,
   postRevokeMandate,
   postSafeExit,
   postSetPanicSwitch,
-  postVerifyMerchantScreenshot,
 } from "../api";
 import { playPakkaChime, playSuccessChime, speakVernacular } from "../lib/audio";
 import { useCoercionTelemetry } from "../lib/coercionTelemetry";
-import { decodeQrFromFile, scanQrFromVideoFrame } from "../lib/qrDecode";
+import { decodeQrFromImageFile, decodeQrFromVideoFrame } from "../lib/qrDecode";
+import {
+  analyzeArtifactV4,
+  downloadLegalDossierPdfV4,
+  evaluateTriModalV4,
+  verifyMerchantScreenshotV4,
+  type ArtifactAnalysisResponse,
+  type TriModalResponse,
+} from "../lib/v4Api";
 
 export type ConsumerTab = "pay" | "qr" | "autopay" | "passbook";
 
@@ -241,19 +249,22 @@ export const ConsumerSurface: React.FC<Props> = ({
   const [amountInr, setAmountInr] = useState(180);
   const [remark, setRemark] = useState("");
 
-  // Ephemeral RAM-only behavioural coercion telemetry
+  // Ephemeral RAM-only behavioural coercion telemetry (v4 hook)
   const {
-    setAppSwitchCount,
-    recordKeystroke,
+    recordKeyDown,
     recordPaste,
     recordAmountEdit,
-    computeSnapshot,
-    setVpaPastedFlag,
+    getSnapshot,
+    resetSession,
   } = useCoercionTelemetry();
+  const [simulatedSwitchBonus, setSimulatedSwitchBonus] = useState(0);
+  const [vpaPastedFlag, setVpaPastedFlag] = useState(false);
 
-  // QR Scan / URI state
+  // QR Scan / URI & Forensic Contradiction state
   const [upiUriInput, setUpiUriInput] = useState("");
   const [decodedQrNote, setDecodedQrNote] = useState<string | null>(null);
+  const [v4ArtifactAnalysis, setV4ArtifactAnalysis] = useState<ArtifactAnalysisResponse | null>(null);
+  const [triModalVerdict, setTriModalVerdict] = useState<TriModalResponse | null>(null);
   const [decodedPrefill, setDecodedPrefill] = useState<{
     payeeName: string;
     payeeVpa: string;
@@ -331,7 +342,7 @@ export const ConsumerSurface: React.FC<Props> = ({
       setRecipientQuery(sandboxSignal.payeeVpa || "kyc.arrest.desk@okicici");
       setAmountInr(sandboxSignal.amount || 35000);
       setVpaPastedFlag(true);
-      setAppSwitchCount((s) => Math.max(2, s + 2));
+      setSimulatedSwitchBonus((s) => Math.max(2, s + 2));
       onTabChange("pay");
     } else if (sandboxSignal.type === "silent_probes_ready" && sandboxSignal.verdictRes) {
       const v = sandboxSignal.verdictRes.pakka_verdict;
@@ -529,13 +540,10 @@ export const ConsumerSurface: React.FC<Props> = ({
       return;
     }
 
-    const telem = computeSnapshot({
-      appSwitches: cfg.overrideBlurCount,
-      vpaPasted: cfg.overridePasted,
-    });
-    const effectiveBlur = telem.app_switch_count;
-    const effectivePasted = telem.vpa_pasted_flag;
-    const effectiveHesitation = effectiveBlur >= 2 ? 920 : telem.inter_digit_hesitation_ms;
+    const snap = getSnapshot();
+    const effectiveBlur = cfg.overrideBlurCount ?? (snap.app_switch_count + simulatedSwitchBonus);
+    const effectivePasted = cfg.overridePasted ?? (vpaPastedFlag || snap.paste_to_pay_ms > 0);
+    const effectiveHesitation = effectiveBlur >= 2 ? 920 : 210;
 
     const payload: PaymentIntentPayload = {
       idempotency_key: makeKey("upi"),
@@ -557,10 +565,10 @@ export const ConsumerSurface: React.FC<Props> = ({
       app_switch_blur_count: effectiveBlur,
       app_switch_count: effectiveBlur,
       vpa_pasted_flag: effectivePasted,
-      amount_edit_count: telem.amount_edit_count,
+      amount_edit_count: snap.amount_edit_count,
       inter_digit_hesitation_ms: effectiveHesitation,
-      keystroke_flight_cv: telem.keystroke_flight_cv,
-      paste_to_pay_ms: telem.paste_to_pay_ms,
+      keystroke_flight_cv: snap.keystroke_flight_cv,
+      paste_to_pay_ms: snap.paste_to_pay_ms,
       screen_share_active: screenShareSuspected,
       screen_share_suspected: screenShareSuspected,
       biometric_enabled_on_device: true,
@@ -575,9 +583,33 @@ export const ConsumerSurface: React.FC<Props> = ({
     };
 
     try {
-      const res = await postEvaluate(payload);
+      const [res, v4Eval] = await Promise.all([
+        postEvaluate(payload),
+        evaluateTriModalV4({
+          sender_id: payload.sender_id,
+          payee_name: target.payeeName,
+          payee_vpa: target.payeeVpa,
+          amount_inr: target.amountInr,
+          is_new_payee: target.isNewPayee,
+          is_verified_essential_mcc: target.isVerifiedEssentialMcc,
+          qr_from_gallery: target.qrFromGallery,
+          is_autopay_mandate: target.isAutoPayMandate,
+          mandate_max_amount_inr: target.mandateMaxAmountInr,
+          keystroke_flight_cv: snap.keystroke_flight_cv,
+          paste_to_pay_ms: snap.paste_to_pay_ms,
+          app_switch_count: effectiveBlur,
+          amount_edit_count: snap.amount_edit_count,
+          screen_share_suspected: screenShareSuspected,
+          in_known_safe_location: inKnownSafeLocation,
+          biometric_enabled_on_device: true,
+          uri: upiUriInput || "",
+        }).catch(() => null),
+      ]);
+      setTriModalVerdict(v4Eval);
       setLastRes(res);
       onVerdict(res);
+      resetSession();
+      setSimulatedSwitchBonus(0);
       const v = res.pakka_verdict;
       if (v) {
         if (v.action === "FAST_LANE") {
@@ -740,11 +772,24 @@ export const ConsumerSurface: React.FC<Props> = ({
     setSafeExitScreen({ title: res.screen_title, subtitle: res.subtitle_hi });
   }
 
-  async function inspectDecodedUpiString(uriString: string, importedFromGallery: boolean, sourceLabel: string) {
+  async function inspectDecodedUpiString(
+    uriString: string,
+    importedFromGallery: boolean,
+    sourceLabel: string,
+    artifactFile?: File | null
+  ) {
     setError(null);
     setUpiUriInput(uriString);
     try {
-      const res = await postInspectUpiUri(uriString, importedFromGallery);
+      const [res, artifactRes] = await Promise.all([
+        postInspectUpiUri(uriString, importedFromGallery),
+        analyzeArtifactV4({
+          file: artifactFile,
+          decodedUri: uriString,
+          importedFromGallery,
+        }).catch(() => null),
+      ]);
+      setV4ArtifactAnalysis(artifactRes);
       const pf = res.checkout_prefill;
       setDecodedPrefill({
         payeeName: pf.payee_name,
@@ -765,12 +810,17 @@ export const ConsumerSurface: React.FC<Props> = ({
 
   async function handleQrImageUpload(file: File) {
     setError(null);
-    const res = await decodeQrFromFile(file);
-    if (!res.ok) {
-      setError(res.detail);
+    const res = await decodeQrFromImageFile(file);
+    if (!res) {
+      try {
+        const artifactOnly = await analyzeArtifactV4({ file, importedFromGallery: true });
+        setV4ArtifactAnalysis(artifactOnly);
+      } catch {
+        setError("No scannable UPI QR code found inside image.");
+      }
       return;
     }
-    await inspectDecodedUpiString(res.data, true, res.detail);
+    await inspectDecodedUpiString(res.rawText, true, `Gallery image (${res.width}x${res.height})`, file);
   }
 
   async function startLiveCameraScanner() {
@@ -787,8 +837,8 @@ export const ConsumerSurface: React.FC<Props> = ({
       }, 60);
 
       const scanLoop = window.setInterval(() => {
-        if (!videoRef.current || !canvasRef.current) return;
-        const decoded = scanQrFromVideoFrame(videoRef.current, canvasRef.current);
+        if (!videoRef.current) return;
+        const decoded = decodeQrFromVideoFrame(videoRef.current);
         if (decoded) {
           window.clearInterval(scanLoop);
           stream.getTracks().forEach((t) => t.stop());
@@ -866,15 +916,12 @@ export const ConsumerSurface: React.FC<Props> = ({
     setError(null);
     try {
       const body = buildCurrentClaimBody();
-      const [pack, pdfBlob] = await Promise.all([postClaimPack(body), postLegalDossierPdf(body)]);
+      const [pack] = await Promise.all([
+        postClaimPack(body),
+        downloadLegalDossierPdfV4(body),
+      ]);
       setRecoveryPack(pack);
       onClaimGenerated(pack);
-      const url = URL.createObjectURL(pdfBlob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "paytm_pakka_rbi_bsa63_dossier.pdf";
-      a.click();
-      URL.revokeObjectURL(url);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not generate RBI + BSA PDF dossier.");
     } finally {
@@ -886,15 +933,7 @@ export const ConsumerSurface: React.FC<Props> = ({
     setBizLoading(true);
     setError(null);
     try {
-      const fd = new FormData();
-      fd.append("utr", bizUtr);
-      fd.append("claimed_amount_inr", String(bizAmount));
-      fd.append("bank_code", bankCode);
-      fd.append("sim_date", simDate);
-      if (bizFile) {
-        fd.append("file", bizFile);
-      }
-      const res = await postVerifyMerchantScreenshot(fd);
+      const res = await verifyMerchantScreenshotV4(bizUtr, bizAmount, bizFile);
       setBizResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not verify screenshot.");
@@ -1334,9 +1373,12 @@ export const ConsumerSurface: React.FC<Props> = ({
                 </div>
                 <input
                   value={recipientQuery}
-                  onPaste={() => recordPaste()}
+                  onPaste={() => {
+                    recordPaste();
+                    setVpaPastedFlag(true);
+                  }}
                   onChange={(e) => {
-                    recordKeystroke();
+                    recordKeyDown();
                     const q = e.target.value;
                     setRecipientQuery(q);
                     const matched = resolveRecipientTarget(q);
@@ -1359,7 +1401,7 @@ export const ConsumerSurface: React.FC<Props> = ({
                   type="number"
                   value={amountInr}
                   onChange={(e) => {
-                    recordKeystroke();
+                    recordKeyDown();
                     recordAmountEdit();
                     setAmountInr(Number(e.target.value));
                   }}
@@ -1377,7 +1419,7 @@ export const ConsumerSurface: React.FC<Props> = ({
                 <input
                   value={remark}
                   onChange={(e) => {
-                    recordKeystroke();
+                    recordKeyDown();
                     setRemark(e.target.value);
                   }}
                   placeholder="Add remark"
@@ -1549,6 +1591,10 @@ export const ConsumerSurface: React.FC<Props> = ({
                   Close Camera
                 </button>
               </div>
+            )}
+
+            {v4ArtifactAnalysis && (
+              <ForensicContradictionCard analysis={v4ArtifactAnalysis} />
             )}
 
             {decodedQrNote && decodedPrefill && (
@@ -2130,16 +2176,16 @@ export const ConsumerSurface: React.FC<Props> = ({
         </div>
       )}
 
-      {/* STEP B2: BIOMETRIC-FIRST FAST LANE PROMPT (NPCI OC-226A <= Rs.10,000) */}
+      {/* STEP B2: BIOMETRIC-FIRST FAST LANE PROMPT (v4 BiometricStepUpSheet + NPCI OC-226A <= Rs.10,000) */}
       {checkoutPhase === "biometric_prompt" && pendingCheckout && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4">
-          <div className="w-full max-w-[420px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+          <div className="w-full max-w-[440px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 bg-white px-5 py-3.5">
               <span className="text-sm font-extrabold text-[#002970]">
                 {pendingCheckout.bankCode} Bank
               </span>
               <div className="flex items-center gap-2">
-                <NpciUpiBadge compact />
+                <NpciUpiBadge />
                 <button
                   type="button"
                   onClick={() => setCheckoutPhase("idle")}
@@ -2149,72 +2195,51 @@ export const ConsumerSurface: React.FC<Props> = ({
                 </button>
               </div>
             </div>
-
-            <div className="flex items-center justify-between bg-[#002970] px-5 py-3 text-white">
-              <div className="truncate pr-3">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[#00BAF2]">To</div>
-                <div className={`${seniorEase ? "text-base" : "text-sm"} font-extrabold truncate`}>
-                  {pendingCheckout.payeeName}
-                </div>
-              </div>
-              <div className="shrink-0 text-right">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[#00BAF2]">Paying</div>
-                <div className={`${seniorEase ? "text-lg" : "text-base"} font-extrabold tabular-nums`}>
-                  ₹{formatInr(pendingCheckout.amountInr)}
-                </div>
-              </div>
-            </div>
-
-            <div className="p-6 text-center space-y-5">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-extrabold text-emerald-800">
-                NPCI OC-226A Biometric UPI (Limit ₹10,000)
-              </div>
-
-              <div className="relative mx-auto flex h-24 w-24 items-center justify-center">
-                <span className="animate-paytm-ring absolute inset-0 rounded-full border-4 border-[#00BAF2]" />
-                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-sky-50 text-[#002970] border border-[#00BAF2]/40">
-                  <Fingerprint className="h-9 w-9 text-[#002970]" strokeWidth={1.75} />
-                </div>
-              </div>
-
-              <div>
-                <h3 className={`${seniorEase ? "text-lg" : "text-base"} font-extrabold text-[#002970]`}>
-                  Confirm ₹{formatInr(pendingCheckout.amountInr)} with Fingerprint / Face ID
-                </h3>
-                <p className="mt-1 text-xs text-slate-600">
-                  Verified low-risk transaction at trusted location. Authenticate on-device without entering UPI PIN.
-                </p>
-              </div>
-
-              {error && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-[#D92D20]">
-                  {error}
-                </div>
-              )}
-
-              <div className="space-y-2.5 pt-1">
-                <button
-                  type="button"
-                  disabled={pinSubmitting}
-                  onClick={() => void confirmBiometricPayment()}
-                  className={`w-full rounded-2xl bg-[#00BAF2] font-extrabold text-white shadow-sm hover:opacity-95 disabled:opacity-50 ${
-                    seniorEase ? "py-4 text-base" : "py-3.5 text-sm"
-                  }`}
-                >
-                  {pinSubmitting ? "Verifying Biometric..." : "Authenticate with Biometric"}
-                </button>
-                <button
-                  type="button"
-                  disabled={pinSubmitting}
-                  onClick={() => {
+            <div className="p-4">
+              {triModalVerdict ? (
+                <BiometricStepUpSheet
+                  payeeName={pendingCheckout.payeeName}
+                  amountInr={pendingCheckout.amountInr}
+                  verdict={triModalVerdict}
+                  seniorEase={seniorEase}
+                  onBiometricConfirm={() => void confirmBiometricPayment()}
+                  onProceedToPin={() => {
                     setPinDigits("");
                     setCheckoutPhase("upi_pin");
                   }}
-                  className="text-xs font-bold text-[#002970] underline decoration-slate-300 hover:text-[#00BAF2]"
-                >
-                  Use UPI PIN instead
-                </button>
-              </div>
+                  onSafeExit={() => void triggerSafeExitAndShield([], "USER_SAFE_EXIT_PAUSE")}
+                />
+              ) : (
+                <div className="p-4 text-center space-y-4">
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-extrabold text-emerald-800">
+                    NPCI OC-226A Biometric UPI (Limit ₹10,000)
+                  </div>
+                  <div className="relative mx-auto flex h-24 w-24 items-center justify-center">
+                    <span className="animate-paytm-ring absolute inset-0 rounded-full border-4 border-[#00BAF2]" />
+                    <div className="flex h-16 w-16 items-center justify-center rounded-full bg-sky-50 text-[#002970] border border-[#00BAF2]/40">
+                      <Fingerprint className="h-9 w-9 text-[#002970]" strokeWidth={1.75} />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pinSubmitting}
+                    onClick={() => void confirmBiometricPayment()}
+                    className="w-full rounded-2xl bg-[#00BAF2] py-3.5 text-sm font-extrabold text-white shadow-sm hover:opacity-95"
+                  >
+                    {pinSubmitting ? "Verifying Biometric..." : "Authenticate with Biometric"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinDigits("");
+                      setCheckoutPhase("upi_pin");
+                    }}
+                    className="text-xs font-bold text-[#002970] underline"
+                  >
+                    Use UPI PIN instead
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2230,7 +2255,7 @@ export const ConsumerSurface: React.FC<Props> = ({
                 {pendingCheckout.bankCode} Bank
               </span>
               <div className="flex items-center gap-2">
-                <NpciUpiBadge compact />
+                <NpciUpiBadge />
                 <button
                   type="button"
                   onClick={() => {
